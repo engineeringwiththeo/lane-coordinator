@@ -8,13 +8,13 @@ Usage: python3 -I roadmap.py [--repo PATH] <command> ...
   sync [--apply]               make GitHub match the roadmap: milestones (due date, goal), epic issues (milestone,
                                lane, description). Dry run by default. Never deletes; reports GitHub milestones and
                                epics the roadmap doesn't mention, and closes milestones whose tickets have all shipped
-  status [--json OUT] [--data SNAP] [--lanes ..]
+  status [--json OUT] [--data SNAP] [--queues ..]
                                the one-page view: per milestone, progress, epics, the decisions (BDR/PDR/ADR/ODR) blocking
                                it, what is in staging and production, the critical chain, and a forecast from the
                                ledger's throughput, flagged when it lands after the due date
 
 Roadmap file: "## <milestone>" headings in delivery order with Due:/Goal:/Exit: lines; under each, "### <key> — <Title>"
-epics with optional Lane:/Depends on: lines and a description. The order of milestones ranks work in the planner.
+epics with optional Queue:/Depends on: lines and a description. The order of milestones ranks work in the planner.
 """
 import argparse, json, os, re, statistics, sys
 from datetime import date, timedelta
@@ -58,11 +58,11 @@ def parse(md):
                 keys[epic["key"]] = i
                 cur["epics"].append(epic)
             continue
-        kv = re.match(r"^(Due|Goal|Exit|Lane|Depends on):\s*(.*)$", line, re.I)
+        kv = re.match(r"^(Due|Goal|Exit|Queue|Lane|Depends on):\s*(.*)$", line, re.I)
         if kv and (cur or epic):
             k, v = kv.group(1).lower(), kv.group(2).strip()
-            if epic is not None and k in ("lane", "depends on"):
-                epic["lane" if k == "lane" else "depends"] = v.zfill(2) if k == "lane" else v
+            if epic is not None and k in ("queue", "lane", "depends on"):  # Lane: is Queue:'s name before 0.10
+                epic["depends" if k == "depends on" else "lane"] = v if k == "depends on" else v.zfill(2)
             elif epic is None and k in ("due", "goal", "exit"):
                 if k == "due" and v and not re.match(r"^\d{4}-\d{2}-\d{2}$", v):
                     problems.append({"line": i, "what": f"Due must be YYYY-MM-DD, got {v}"})
@@ -133,10 +133,10 @@ def plan_sync(gh, t, rm):
             if _milestone_title(t, i) != m["title"]:
                 actions.append({"do": "move_epic", "issue": i["number"], "key": e["key"], "from": _milestone_title(t, i),
                                 "to": m["title"]})
-            lanes = [l for l in i["labels"] if l.startswith("lane:")]
-            if e["lane"] and lanes != [f"lane:{e['lane']}"]:
-                actions.append({"do": "set_lane", "issue": i["number"], "key": e["key"], "lane": e["lane"],
-                                "remove": lanes})
+            have = [l for l in i["labels"] if re.match(r"^(queue|lane):", l)]
+            if e["lane"] and have != [tr.queue_label(e["lane"])]:
+                actions.append({"do": "set_queue", "issue": i["number"], "key": e["key"], "lane": e["lane"],
+                                "remove": [l for l in have if l != tr.queue_label(e["lane"])]})
             if i["title"] != e["title"]:
                 drift.append(f"epic {e['key']} (#{i['number']}) is titled \"{i['title']}\" on GitHub, "
                              f"\"{e['title']}\" in the roadmap")
@@ -174,8 +174,8 @@ def apply_sync(gh, t, plan):
         if a["do"] == "create_epic":
             r = tr.create(gh, t, "epic", a["title"], key=a["key"], milestone=a["milestone"], body=a["body"])
             if a["lane"]:
-                tr.ensure_labels(gh, [f"lane:{a['lane']}"])
-                gh.add_labels(r["issue"], [f"lane:{a['lane']}"])
+                tr.ensure_labels(gh, [tr.queue_label(a["lane"])])
+                gh.add_labels(r["issue"], [tr.queue_label(a["lane"])])
             a = {**a, "issue": r["issue"]}
         elif a["do"] == "move_epic":
             if t["milestone_mode"] == "label":
@@ -186,11 +186,11 @@ def apply_sync(gh, t, plan):
                 gh.add_labels(a["issue"], [f"milestone:{a['to']}"])
             else:
                 gh.set_issue_milestone(a["issue"], gh.milestones()[a["to"]])
-        elif a["do"] == "set_lane":
+        elif a["do"] == "set_queue":
             for l in a["remove"]:
                 gh.remove_label(a["issue"], l)
-            tr.ensure_labels(gh, [f"lane:{a['lane']}"])
-            gh.add_labels(a["issue"], [f"lane:{a['lane']}"])
+            tr.ensure_labels(gh, [tr.queue_label(a["lane"])])
+            gh.add_labels(a["issue"], [tr.queue_label(a["lane"])])
         elif a["do"] == "close_milestone":
             gh.update_milestone(a["number"], state="closed")
         else:
@@ -303,7 +303,7 @@ def render_status(s):
             out.append(f"**Exit:** {m['exit']}")
         if m["releases"]:
             out.append(f"**Releases:** {', '.join(m['releases'])}")
-        out += ["", "| Epic | Lane | Done | In progress | Ready | Blocked |", "|---|---|---:|---:|---:|---:|"]
+        out += ["", "| Epic | Queue | Done | In progress | Ready | Blocked |", "|---|---|---:|---:|---:|---:|"]
         for e in m["epics"]:
             out.append(f"| {e['key']} — {e['title']} | {e['lane'] or '—'} | {e['done']}/{e['total']} | "
                        f"{e['in_progress']} | {e['ready']} | {e['blocked']} |")
@@ -324,11 +324,12 @@ def render_status(s):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--repo")
+    ap.add_argument("--session")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("init")
     sub.add_parser("check")
     s = sub.add_parser("sync"); s.add_argument("--apply", action="store_true")
-    s = sub.add_parser("status"); s.add_argument("--json"); s.add_argument("--data"); s.add_argument("--lanes")
+    s = sub.add_parser("status"); s.add_argument("--json"); s.add_argument("--data"); s.add_argument("--queues", "--lanes", dest="queues")
     a = ap.parse_args(argv)
 
     root = repo_root(a.repo)
@@ -360,13 +361,15 @@ def main(argv=None):
     from ghapi import GitHub, detect_repo
     gh = GitHub(t["repo"] or detect_repo(root), cwd=root)
     if a.cmd == "sync":
+        if a.apply:
+            tr.require_coordinator(gh, t, a.session or tr.infer_session(t, a.repo), "changes the roadmap on GitHub")
         p = plan_sync(gh, t, rm)
         if a.apply:
             p["applied"] = apply_sync(gh, t, p)
         print(json.dumps(p, indent=2, ensure_ascii=False))
     elif a.cmd == "status":
         import decision as dec, release as rel, work_queue
-        lanes = [l.strip() for l in (a.lanes or "").split(",") if l.strip()] or None
+        lanes = [l.strip() for l in (a.queues or "").split(",") if l.strip()] or None
         r, data = work_queue.compute(a.repo, lanes, data_path=a.data)
         adrs = dec.scan(root, cfg)
         rc = {**rel.DEFAULT_RELEASE, **(cfg.get("release") or {})}

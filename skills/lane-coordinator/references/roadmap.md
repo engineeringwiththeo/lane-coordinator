@@ -3,7 +3,7 @@
 The roadmap is the top of the plan. Everything else hangs from it:
 
 ```
-docs/roadmap.md ──sync──▶ GitHub milestones (due date, goal) ──▶ epic issues (type:epic, epic:<key>, lane)
+docs/roadmap.md ──sync──▶ GitHub milestones (due date, goal) ──▶ epic issues (type:epic, epic:<key>, queue)
       │                                                               └─▶ stories ─▶ tasks   (tracker.py)
       │ milestone order                                                     │ Depends on: #N / ADR-NNNN / milestone:
       ▼                                                                     ▼
@@ -22,7 +22,7 @@ Goal: Members can sign up.    ← the milestone description
 Exit: Sign-up works in staging.
 
 ### auth — Accounts and sign-in   ← an epic: key — title
-Lane: 01                          ← the lane that owns it
+Queue: 01                         ← the queue it's planned in (Lane: still works)
 Depends on: BDR-001               ← the epic's (and so its stories') dependencies: decisions, tickets, milestones
 Free text becomes the epic issue's description.
 ```
@@ -48,7 +48,7 @@ A summary table, plus one section per milestone in roadmap order:
 - **progress:** done/total, in progress, ready, blocked (from the DAG and the status labels);
 - **chain:** the longest chain of not-done work left in the milestone;
 - **shipped:** tickets in production, and on staging, with the release versions (from `release:` labels and the production tags);
-- **epics:** each one's progress and lane;
+- **epics:** each one's progress and queue;
 - **decisions holding it up:** undecided records (BDR/PDR/ADR/ODR) that block tickets in this milestone, directly or downstream. A milestone where nothing can move until a decision is made shows ⛔ *waiting on …* instead of a forecast;
 - **biggest blockers:** the not-done tickets in the milestone that unblock the most;
 - **forecast:** from the ledger's throughput (tickets merged per week over the last four weeks). It is the later of two estimates:
@@ -63,6 +63,6 @@ A summary table, plus one section per milestone in roadmap order:
 1. **Planning with the owner:** edit `docs/roadmap.md`, commit it on the integration branch, then run `roadmap.py sync`, check the plan, and run `sync --apply`.
 2. **Break each new epic into stories and tasks** with `tracker.py story`/`task`. A story that needs a decision first gets a decision record (`decision.py new BDR …`) and `--depends BDR-NNN`.
 3. **Weekly, at sprint end and before each release:** run `roadmap.py status`.
-   - **At risk:** re-plan. Cut scope, move an epic to a later milestone in the file and re-sync, open a lane, or chase the decisions holding it up.
+   - **At risk:** re-plan. Cut scope, move an epic to a later milestone in the file and re-sync, start another lane, or chase the decisions holding it up.
    - **Drift:** resolve it by putting the item on the roadmap or closing it.
 4. **For the owner:** publish `status` as a page they can read; the `--json` output carries the data.

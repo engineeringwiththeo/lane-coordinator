@@ -16,7 +16,7 @@ Usage: python3 -I release.py [--repo PATH] <command> ...
 
 Versions are semver. A feature release bumps minor by default (config release.bump). A rejected candidate is
 fixed forward on integration and promoted again: the pending version is reused with the next rc number.
-Only the coordinator runs this; ticket moves are made as tracker.coordinator_session.
+Only the coordinator, on its own machine, can promote or release; ticket moves are made as tracker.coordinator_session.
 """
 import argparse, json, os, re, shlex, subprocess, sys
 
@@ -235,6 +235,7 @@ def status(gh, t, rc_cfg):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--repo")
+    ap.add_argument("--session")
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("plan"); s.add_argument("--bump", choices=["major", "minor", "patch"])
     s = sub.add_parser("promote"); s.add_argument("--bump", choices=["major", "minor", "patch"])
@@ -252,6 +253,9 @@ def main(argv=None):
     if integration == rc_cfg["main_branch"]:
         raise Fail("integration_branch and release.main_branch are the same; releases need a separate integration branch")
     gh = GitHub(t["repo"] or detect_repo(root), cwd=root)
+
+    if a.cmd in ("staging", "prod") or (a.cmd == "promote" and not a.draft_only):
+        tr.require_coordinator(gh, t, a.session or tr.infer_session(t, a.repo), "releases")
 
     if a.cmd == "plan":
         p = plan(gh, t, rc_cfg, integration, a.bump)

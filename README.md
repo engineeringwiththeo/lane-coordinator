@@ -1,12 +1,12 @@
 # lane-coordinator
 
-A Claude Code plugin for running a repository as **one coordinator plus parallel worker lanes**, with one ticket per lane.
+A Claude Code plugin for running a repository as **one coordinator plus parallel worker lanes**, with one ticket per lane. Tickets wait in planned **queues** (`queue:NN`).
 
 - **Roadmap.** `docs/roadmap.md` lists the milestones in delivery order, with due dates, goals and exit criteria, and the epics under them. `roadmap.py sync` turns it into GitHub milestones and epic issues. Roadmap order ranks the planner, and `roadmap.py status` reports per milestone: progress, epics, the ADRs holding it up, what's on staging and in production, and a forecast date that's flagged when it lands after the due date.
 - **Ticket tracking.** Milestone → epic → story → task as GitHub issues (stories and tasks are linked as sub-issues). Each ticket has one `status:*` label: todo, in-progress, testing, blocked, merging, merged, staging, deployed, done or cancelled. Sessions claim tickets with a `<project>-NN` tag; claims are race-safe and a session holds one ticket at a time. Only the coordinator merges and closes, and a session cleans up its worktree after its ticket merges.
 - **Decision registry.** Business (BDR), product (PDR), technical (ADR) and operational (ODR) decision records live in `docs/decisions`. They share one template (context, objective, options, decision, rationale, impact, success criteria, reversal conditions …), one lifecycle (proposed → under review → approved → implemented → validated, or superseded) and one generated index. Tickets wait on `BDR-001` until it's approved, `decision.py pending` ranks undecided records by the work they block, and `review` prompts you to mark them implemented and validate them. Briefs list each ticket's decisions, and PRs are checked against them. Records are never rewritten, only superseded.
 - **Releases.** Periodically, the coordinator promotes `integration` into `main` with a "Release vX.Y.Z" PR whose notes come from the merged tickets. It then tags the merge commit `vX.Y.Z-rc.N` for staging, and once staging passes, tags the same commit `vX.Y.Z` for production. Tickets move merged → staging → deployed. Deploys run from optional hooks or from a CI workflow triggered by the release.
-- **DAG scheduler.** `work_queue.py` builds the dependency graph straight from the ticket tracker (stories, tasks, status labels, claims, epics, milestones), or from a markdown backlog, marks what's done from merged PRs, and gives each lane the ready item for the earliest milestone that unblocks the most work. A blocker is promoted to the milestone it blocks. Idle lanes borrow work, and the report flags blockers, cycles and merged-but-open issues.
+- **DAG scheduler.** `work_queue.py` builds the dependency graph straight from the ticket tracker (stories, tasks, status labels, claims, epics, milestones), or from a markdown backlog, marks what's done from merged PRs, and gives each queue the ready item for the earliest milestone that unblocks the most work. A blocker is promoted to the milestone it blocks. Idle queues borrow work, and the report flags blockers, cycles and merged-but-open issues.
 - **Model routing.** Each ticket gets a model from a per-project table, keyed on `size:kind:stack` (for example `M:feature:db`). Risky stacks (auth, migrations, money) have a model floor.
 - **Gated merges.** A CI-watcher agent reports `#N ready (head <sha>)`. The coordinator reviews that head and merges it itself, so sub-agents never merge.
 - **Ledger.** Every worker session and merged ticket is logged to `ledger.jsonl`: cost, review rounds, escalations and reverts.
@@ -27,6 +27,8 @@ Plugins installed at user scope are shared by the terminal CLI, the Claude Deskt
 
 Update with `claude plugin update lane-coordinator@engineeringwiththeo`, or from the same plugin screens.
 
+**Updating from before 0.10:** `lane:NN` labels are now `queue:NN`. The old ones still work; see [Changing `lane:NN` to `queue:NN`](skills/lane-coordinator/references/tracker.md#changing-lanenn-to-queuenn) before you rename them. Also run `tracker.py coordinator --take` once on the machine your coordinator runs on: merging, releasing and closing are refused until you do, and on every other machine after that.
+
 The terminal `claude` command doesn't come with Claude Desktop or the VS Code extension. To get it, use one of:
 
 - `curl -fsSL https://claude.ai/install.sh | bash`: the native installer, which updates itself;
@@ -46,13 +48,14 @@ The skill loads by itself when you talk about lanes, tickets, the roadmap, ADRs 
 Claude then:
 - runs `init.sh` to create the per-project state;
 - fills in `config.json` with you: the integration branch, the tracker's project name and milestone mode, and the release settings;
+- runs `tracker.py coordinator --take` to record this machine as the coordinator's, so no other machine can merge or release;
 - runs `tracker.py setup` to create the labels and `decision.py init` to create the decision registry;
 - writes `docs/roadmap.md` with you, then runs `roadmap.py sync --apply`;
 - breaks the first milestone's epics into stories.
 
 Release automation needs separate `integration` and `main` branches.
 
-**2. Open worker sessions.** Each lane is a git worktree named `<project>-NN`, which is how a session knows its number. Alternatively, set `LANE_SESSION=NN`.
+**2. Open worker sessions.** Each session works in a git worktree named `<project>-NN`, which is how a session knows its number. Alternatively, set `LANE_SESSION=NN`.
 
 ```
 git worktree add -b lane/03 ../<project>-03 origin/integration
@@ -62,7 +65,7 @@ Open Claude Code in that folder and ask it to "pick up the next ticket". It foll
 
 **3. Run the coordinator loop** from session 00. Ask for things like:
 - "roadmap status"
-- "plan the lanes"
+- "plan the queues"
 - "what decisions are blocking work?"
 - "review #123"
 - "cut a release"
@@ -86,11 +89,11 @@ All scripts are in `skills/lane-coordinator/scripts/` and use only the Python 3 
 | Script | Use |
 |---|---|
 | `roadmap.py <init\|check\|sync [--apply]\|status>` | The plan: sync milestones and epics to GitHub, and the per-milestone status and forecast. See [references/roadmap.md](skills/lane-coordinator/references/roadmap.md). |
-| `tracker.py <setup\|epic\|story\|task\|claim\|next\|status\|release\|mine\|board\|deployed\|cleanup>` | Create and move tickets, claim work, see the board. See [references/tracker.md](skills/lane-coordinator/references/tracker.md). |
+| `tracker.py <setup\|epic\|story\|task\|claim\|next\|status\|release\|mine\|board\|coordinator\|relabel\|deployed\|cleanup>` | Create and move tickets, claim work, see the board. See [references/tracker.md](skills/lane-coordinator/references/tracker.md). |
 | `decision.py <init\|new\|status\|list\|index\|pending\|review\|for-ticket\|check --pr N>` | The decision registry: draft and record BDR/PDR/ADR/ODR decisions, rank what's blocking work, lifecycle upkeep, briefs and the review gate. See [references/decisions.md](skills/lane-coordinator/references/decisions.md). |
 | `adr.py …` | Legacy `docs/adr/NNNN-slug.md` folders. See [references/adr.md](skills/lane-coordinator/references/adr.md). |
 | `release.py <plan\|promote\|staging --pr N\|prod\|status>` | Feature releases: promotion PR, rc tag for staging, final tag for production. See [references/release.md](skills/lane-coordinator/references/release.md). |
-| `work_queue.py [--lanes 01,02] [--models] [--json out]` | Next item per lane, ranked ready queues, blockers and cycles. See [references/queue.md](skills/lane-coordinator/references/queue.md). |
+| `work_queue.py [--queues 01,02] [--models] [--json out]` | Next item per queue, ranked ready queues, blockers and cycles. See [references/queue.md](skills/lane-coordinator/references/queue.md). |
 | `init.sh [repo]` | Set up state for a repo. Never overwrites. |
 | `route.py <size:kind:stack> [--issue N]` | Print the model for a ticket. `--role helper` prints a role's model. |
 | `sprint.py [--apply]` | Sprint-end tier suggestions, estimate misses and unchecked reverts. |

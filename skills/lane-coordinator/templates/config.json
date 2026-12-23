@@ -15,7 +15,7 @@
     "source": "issues",
     "backlog": null,
     "adr_dir": null,
-    "lane_label": "^lane:(\\d+)$",
+    "queue_label": "^(?:queue|lane):(\\d+)$",
     "story_label": "type:story",
     "epic_issue_label": "type:epic",
     "epic_label_prefix": "epic:",

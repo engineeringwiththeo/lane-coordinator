@@ -3,15 +3,17 @@
 
 This guide follows a fictional project, **acme**, through a coordinator's week. Every output below is real: `examples/demo.py` builds acme on an in-memory GitHub, runs the plugin's commands, and pastes their output here. CI fails if this page drifts from what the code prints.
 
-In Claude Code you rarely type these commands yourself. You ask the coordinator ("roadmap status", "plan the lanes", "review #120"), and it runs them. They're shown so you know what's happening and can run them yourself. Each is `python3 -I ${CLAUDE_SKILL_DIR}/scripts/<script>`; the guide drops that prefix.
+In Claude Code you rarely type these commands yourself. You ask the coordinator ("roadmap status", "plan the queues", "review #120"), and it runs them. They're shown so you know what's happening and can run them yourself. Each is `python3 -I ${CLAUDE_SKILL_DIR}/scripts/<script>`; the guide drops that prefix.
 
 **Roles:**
-- **Coordinator (session 00):** opened at the repo's main checkout. It plans, records decisions with their owners, reviews, merges, releases and closes tickets.
+- **Coordinator (session 00):** opened at the repo's main checkout. It plans, records decisions with their owners, reviews, merges, releases and closes tickets. Its machine is recorded once with `tracker.py coordinator --take`, and the scripts refuse coordinator work anywhere else.
 - **Worker sessions (01, 02, …):** each opened in a git worktree named `acme-NN`. Each claims one ticket at a time and carries it to a reviewable PR.
+
+**Words:** a **lane** is one piece of work: one ticket, one session, start to merge. A **queue** (`queue:01`) is a planned list of tickets, and session 01 works queue 01 first. An **area** (`area:api`) is a part of the repo a ticket touches.
 
 **acme's starting point:**
 - three milestones;
-- four epics, one lane each;
+- four epics, one queue each;
 - four decision records, one of each kind. The pricing decision (BDR-001) is still under review;
 - last sprint shipped sign-up in `v0.1.0`;
 - the landing page is on staging in `v0.2.0-rc.1`.
@@ -20,7 +22,7 @@ In Claude Code you rarely type these commands yourself. You ask the coordinator 
 
 ## 1. The roadmap
 
-`docs/roadmap.md` is the plan. It lists the milestones in delivery order, each with a due date, goal and exit criteria, and the epics under each milestone, with a lane and any decision they depend on.
+`docs/roadmap.md` is the plan. It lists the milestones in delivery order, each with a due date, goal and exit criteria, and the epics under each milestone, with a queue and any decision they depend on.
 
 ```markdown
 # Roadmap
@@ -31,12 +33,12 @@ Goal: People can create an account, sign in and keep a profile.
 Exit: Sign-up to profile works end to end in staging.
 
 ### auth — Accounts and sign-in
-Lane: 01
+Queue: 01
 Depends on: ADR-001
 Email sign-up, sign-in, sessions and password reset.
 
 ### profiles — Member profiles
-Lane: 02
+Queue: 02
 
 ## M2 — Billing
 Due: 2027-03-31
@@ -44,7 +46,7 @@ Goal: Members can choose a plan and pay.
 Exit: A real card payment succeeds in staging.
 
 ### billing — Plans, checkout and receipts
-Lane: 03
+Queue: 03
 Depends on: BDR-001
 
 ## M3 — Launch
@@ -52,7 +54,7 @@ Due: 2027-05-01
 Goal: A public site that explains the product and its prices.
 
 ### site — Public site
-Lane: 04
+Queue: 04
 ```
 
 `roadmap.py sync` shows what GitHub needs in order to match the file. `roadmap.py sync --apply` does it.
@@ -62,10 +64,10 @@ $ roadmap.py sync
 create_milestone  M1 — Foundation (due 2027-02-15)
 create_milestone  M2 — Billing (due 2027-03-31)
 create_milestone  M3 — Launch (due 2027-05-01)
-create_epic       auth — Accounts and sign-in → M1 — Foundation, lane 01
-create_epic       profiles — Member profiles → M1 — Foundation, lane 02
-create_epic       billing — Plans, checkout and receipts → M2 — Billing, lane 03
-create_epic       site — Public site → M3 — Launch, lane 04
+create_epic       auth — Accounts and sign-in → M1 — Foundation, queue 01
+create_epic       profiles — Member profiles → M1 — Foundation, queue 02
+create_epic       billing — Plans, checkout and receipts → M2 — Billing, queue 03
+create_epic       site — Public site → M3 — Launch, queue 04
 ```
 
 Run it again after editing the file. It only moves, updates or creates: it never deletes, and it reports anything on GitHub that isn't on the roadmap as **drift**.
@@ -81,7 +83,7 @@ tracker.py task "Upload UI" --story 9 --size S --depends "#10"
 tracker.py story "Plan badge on the profile" --epic profiles --size S --depends "#8, #12"
 ```
 
-Each new ticket copies its parent's epic, feature, milestone and lane tags. A task becomes a GitHub sub-issue of its story, and a story becomes a sub-issue of its epic. Every ticket starts as `status:todo`:
+Each new ticket copies its parent's epic, feature, milestone, queue and area tags. A task becomes a GitHub sub-issue of its story, and a story becomes a sub-issue of its epic. Every ticket starts as `status:todo`:
 
 ```text
 $ tracker.py task "Avatar crop and resize" --story 9 --size S
@@ -113,7 +115,7 @@ $ tracker.py next                       # in ~/code/acme-01
   "id": "#6",
   "title": "Sign-in and sessions",
   "size": "M",
-  "lane": "01",
+  "queue": "01",
   "borrowed": false
 }
 
@@ -125,18 +127,18 @@ $ tracker.py next                       # in ~/code/acme-02
   "id": "#10",
   "title": "Storage bucket and signed URLs",
   "size": "S",
-  "lane": "02",
+  "queue": "02",
   "borrowed": false
 }
 
 $ tracker.py next                       # in ~/code/acme-03
 {
   "claimed": false,
-  "note": "nothing ready to claim for this lane"
+  "note": "nothing ready to claim for this queue"
 }
 ```
 
-Lane 03 gets nothing because everything in billing waits on **BDR-001**, the pricing decision, which is still under review. It can't borrow from the other lanes either, because they're all active; that rule keeps lanes from editing each other's files. Section 5 is where the coordinator deals with it.
+Session 03 gets nothing because everything in billing waits on **BDR-001**, the pricing decision, which is still under review. It can't borrow from the other queues either, because sessions are working on all of them; that rule keeps sessions from editing each other's files. Section 5 is where the coordinator deals with it.
 
 A session moves its own ticket through `in-progress → testing → merging`. `blocked` requires a note:
 
@@ -179,36 +181,36 @@ In production in v0.1.0.
 
 ## 4. Planning: the dependency graph
 
-`work_queue.py` builds the dependency graph from the tracker's tickets, decision records and milestones, then ranks what's ready for each lane. With `--models`, it also says which model each lane's next item should use.
+`work_queue.py` builds the dependency graph from the tracker's tickets, decision records and milestones, then ranks what's ready in each queue. With `--models`, it also says which model each queue's next item should use.
 
 ```text
-$ work_queue.py --lanes 01,02,03,04 --models
+$ work_queue.py --queues 01,02,03,04 --models
 # Work queue
 
 - Stories: 14 · done 2 · in progress 1 · ready 1 · blocked 10
-- Lanes: 01, 02, 03, 04 · active 01, 02, 03, 04 · unassigned stories 0
+- Queues: 01, 02, 03, 04 · active 01, 02, 03, 04 · unassigned stories 0
 - Merged but open: 0 · unparsed dependencies: 0 · cycles: 0 · parse problems: 0
 
-## Next per lane
+## Next per queue
 
-- **lane 01** (1 in progress): _nothing ready_
-- **lane 02** (0 in progress): **#18** Avatar crop and resize · S · p2 · unblocks 1, chain 2
-- **lane 03** (0 in progress): _nothing ready_
-- **lane 04** (0 in progress): _nothing ready_
+- **queue 01** (1 in progress): _nothing ready_
+- **queue 02** (0 in progress): **#18** Avatar crop and resize · S · p2 · unblocks 1, chain 2
+- **queue 03** (0 in progress): _nothing ready_
+- **queue 04** (0 in progress): _nothing ready_
 
-## Lane queues (top 10)
+## Queues (top 10)
 
-… one ranked list per lane …
+… one ranked list per queue …
 
 ## Top 15 blockers
 
-1. **#12** Plans table · M · p0 · unblocks 4, chain 3 · lane 03 · blocked on BDR-001
-2. **#6** Sign-in and sessions · M · p0 · unblocks 3, chain 3 · 🔒 acme-01 · lane 01 · in progress
-3. **#10** Storage bucket and signed URLs · S · p2 · unblocks 2, chain 3 · 🔒 acme-02 · lane 02 · blocked on status:blocked
-4. **#8** Profile page · M · p1 · unblocks 1, chain 2 · lane 02 · blocked on #6
-5. **#11** Upload UI · S · p2 · unblocks 1, chain 2 · lane 02 · blocked on #10
-6. **#18** Avatar crop and resize · S · p2 · unblocks 1, chain 2 · lane 02 · ready
-7. **#13** Checkout · L · p0 · unblocks 1, chain 2 · lane 03 · blocked on BDR-001, #12
+1. **#12** Plans table · M · p0 · unblocks 4, chain 3 · queue 03 · blocked on BDR-001
+2. **#6** Sign-in and sessions · M · p0 · unblocks 3, chain 3 · 🔒 acme-01 · queue 01 · in progress
+3. **#10** Storage bucket and signed URLs · S · p2 · unblocks 2, chain 3 · 🔒 acme-02 · queue 02 · blocked on status:blocked
+4. **#8** Profile page · M · p1 · unblocks 1, chain 2 · queue 02 · blocked on #6
+5. **#11** Upload UI · S · p2 · unblocks 1, chain 2 · queue 02 · blocked on #10
+6. **#18** Avatar crop and resize · S · p2 · unblocks 1, chain 2 · queue 02 · ready
+7. **#13** Checkout · L · p0 · unblocks 1, chain 2 · queue 03 · blocked on BDR-001, #12
 
 ## Milestones (earliest first; blockers of an earlier milestone rank with it)
 
@@ -242,13 +244,13 @@ _none_
 
 ## Routed model per next item
 
-- lane 02: #18 · S:feature:? → claude-haiku-5-5 (check stack floor)
+- queue 02: #18 · S:feature:? → claude-haiku-5-5 (check stack floor)
 
 ```
 
 Some things to read off this report:
 - **The top blocker** is `#12 Plans table`, and it's blocked by the pricing decision.
-- **Lane 02's next item:** with the storage task blocked, lane 02's next item is the new crop task.
+- **Queue 02's next item:** with the storage task blocked, queue 02's next item is the new crop task.
 - **Milestones:** the table shows how much work is left in each milestone and how long its longest chain is.
 
 ## 5. Decisions: the registry
@@ -536,7 +538,7 @@ _2027-01-11 · throughput 2.2 tickets/week over the last 4 weeks · 4 lanes_
 **Exit:** Sign-up to profile works end to end in staging.
 **Releases:** v0.1.0
 
-| Epic | Lane | Done | In progress | Ready | Blocked |
+| Epic | Queue | Done | In progress | Ready | Blocked |
 |---|---|---:|---:|---:|---:|
 | auth — Accounts and sign-in | 01 | 1/3 | 1 | 0 | 1 |
 | profiles — Member profiles | 02 | 0/5 | 0 | 1 | 4 |
@@ -549,7 +551,7 @@ _2027-01-11 · throughput 2.2 tickets/week over the last 4 weeks · 4 lanes_
 **Goal:** Members can choose a plan and pay.
 **Exit:** A real card payment succeeds in staging.
 
-| Epic | Lane | Done | In progress | Ready | Blocked |
+| Epic | Queue | Done | In progress | Ready | Blocked |
 |---|---|---:|---:|---:|---:|
 | billing — Plans, checkout and receipts | 03 | 0/3 | 0 | 0 | 3 |
 
@@ -561,7 +563,7 @@ _2027-01-11 · throughput 2.2 tickets/week over the last 4 weeks · 4 lanes_
 **Goal:** A public site that explains the product and its prices.
 **Releases:** v0.2.0 (staging)
 
-| Epic | Lane | Done | In progress | Ready | Blocked |
+| Epic | Queue | Done | In progress | Ready | Blocked |
 |---|---|---:|---:|---:|---:|
 | site — Public site | 04 | 1/2 | 0 | 0 | 1 |
 
@@ -605,8 +607,8 @@ The five large UI tickets run on Haiku as the 10% exploration sample all passed 
 | Script | Commands |
 |---|---|
 | `roadmap.py` | `init`, `check`, `sync [--apply]`, `status [--json]` |
-| `tracker.py` | `setup`, `milestone`, `epic`, `story`, `task`, `claim`, `next [--milestone]`, `status`, `release`, `mine`, `board`, `deployed`, `cleanup` |
-| `work_queue.py` | `[--lanes] [--milestone] [--models] [--json]` |
+| `tracker.py` | `setup`, `milestone`, `epic`, `story`, `task`, `claim`, `next [--milestone]`, `status`, `release`, `mine`, `board`, `coordinator [--take\|--join\|--leave\|--check]`, `relabel [--apply]`, `deployed`, `cleanup` |
+| `work_queue.py` | `[--queues] [--milestone] [--models] [--json]` |
 | `decision.py` | `init`, `new`, `status`, `list`, `index`, `pending`, `review`, `for-ticket`, `check --pr [--coordinator]` |
 | `adr.py` | legacy `docs/adr/NNNN` folders only |
 | `release.py` | `plan`, `promote`, `staging --pr`, `prod [--done]`, `status` |

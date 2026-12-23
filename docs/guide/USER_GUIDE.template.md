@@ -2,15 +2,17 @@
 
 This guide follows a fictional project, **acme**, through a coordinator's week. Every output below is real: `examples/demo.py` builds acme on an in-memory GitHub, runs the plugin's commands, and pastes their output here. CI fails if this page drifts from what the code prints.
 
-In Claude Code you rarely type these commands yourself. You ask the coordinator ("roadmap status", "plan the lanes", "review #120"), and it runs them. They're shown so you know what's happening and can run them yourself. Each is `python3 -I ${CLAUDE_SKILL_DIR}/scripts/<script>`; the guide drops that prefix.
+In Claude Code you rarely type these commands yourself. You ask the coordinator ("roadmap status", "plan the queues", "review #120"), and it runs them. They're shown so you know what's happening and can run them yourself. Each is `python3 -I ${CLAUDE_SKILL_DIR}/scripts/<script>`; the guide drops that prefix.
 
 **Roles:**
-- **Coordinator (session 00):** opened at the repo's main checkout. It plans, records decisions with their owners, reviews, merges, releases and closes tickets.
+- **Coordinator (session 00):** opened at the repo's main checkout. It plans, records decisions with their owners, reviews, merges, releases and closes tickets. Its machine is recorded once with `tracker.py coordinator --take`, and the scripts refuse coordinator work anywhere else.
 - **Worker sessions (01, 02, …):** each opened in a git worktree named `acme-NN`. Each claims one ticket at a time and carries it to a reviewable PR.
+
+**Words:** a **lane** is one piece of work: one ticket, one session, start to merge. A **queue** (`queue:01`) is a planned list of tickets, and session 01 works queue 01 first. An **area** (`area:api`) is a part of the repo a ticket touches.
 
 **acme's starting point:**
 - three milestones;
-- four epics, one lane each;
+- four epics, one queue each;
 - four decision records, one of each kind. The pricing decision (BDR-001) is still under review;
 - last sprint shipped sign-up in `v0.1.0`;
 - the landing page is on staging in `v0.2.0-rc.1`.
@@ -19,7 +21,7 @@ In Claude Code you rarely type these commands yourself. You ask the coordinator 
 
 ## 1. The roadmap
 
-`docs/roadmap.md` is the plan. It lists the milestones in delivery order, each with a due date, goal and exit criteria, and the epics under each milestone, with a lane and any decision they depend on.
+`docs/roadmap.md` is the plan. It lists the milestones in delivery order, each with a due date, goal and exit criteria, and the epics under each milestone, with a queue and any decision they depend on.
 
 ```markdown
 {{roadmap_file}}
@@ -40,7 +42,7 @@ Run it again after editing the file. It only moves, updates or creates: it never
 {{create_cmds}}
 ```
 
-Each new ticket copies its parent's epic, feature, milestone and lane tags. A task becomes a GitHub sub-issue of its story, and a story becomes a sub-issue of its epic. Every ticket starts as `status:todo`:
+Each new ticket copies its parent's epic, feature, milestone, queue and area tags. A task becomes a GitHub sub-issue of its story, and a story becomes a sub-issue of its epic. Every ticket starts as `status:todo`:
 
 ```text
 $ tracker.py task "Avatar crop and resize" --story 9 --size S
@@ -64,7 +66,7 @@ $ tracker.py next                       # in ~/code/acme-03
 {{next_03}}
 ```
 
-Lane 03 gets nothing because everything in billing waits on **BDR-001**, the pricing decision, which is still under review. It can't borrow from the other lanes either, because they're all active; that rule keeps lanes from editing each other's files. Section 5 is where the coordinator deals with it.
+Session 03 gets nothing because everything in billing waits on **BDR-001**, the pricing decision, which is still under review. It can't borrow from the other queues either, because sessions are working on all of them; that rule keeps sessions from editing each other's files. Section 5 is where the coordinator deals with it.
 
 A session moves its own ticket through `in-progress → testing → merging`. `blocked` requires a note:
 
@@ -88,16 +90,16 @@ Every move leaves a comment on the issue, which serves as both the audit trail a
 
 ## 4. Planning: the dependency graph
 
-`work_queue.py` builds the dependency graph from the tracker's tickets, decision records and milestones, then ranks what's ready for each lane. With `--models`, it also says which model each lane's next item should use.
+`work_queue.py` builds the dependency graph from the tracker's tickets, decision records and milestones, then ranks what's ready in each queue. With `--models`, it also says which model each queue's next item should use.
 
 ```text
-$ work_queue.py --lanes 01,02,03,04 --models
+$ work_queue.py --queues 01,02,03,04 --models
 {{queue}}
 ```
 
 Some things to read off this report:
 - **The top blocker** is `#12 Plans table`, and it's blocked by the pricing decision.
-- **Lane 02's next item:** with the storage task blocked, lane 02's next item is the new crop task.
+- **Queue 02's next item:** with the storage task blocked, queue 02's next item is the new crop task.
 - **Milestones:** the table shows how much work is left in each milestone and how long its longest chain is.
 
 ## 5. Decisions: the registry
@@ -245,8 +247,8 @@ The five large UI tickets run on Haiku as the 10% exploration sample all passed 
 | Script | Commands |
 |---|---|
 | `roadmap.py` | `init`, `check`, `sync [--apply]`, `status [--json]` |
-| `tracker.py` | `setup`, `milestone`, `epic`, `story`, `task`, `claim`, `next [--milestone]`, `status`, `release`, `mine`, `board`, `deployed`, `cleanup` |
-| `work_queue.py` | `[--lanes] [--milestone] [--models] [--json]` |
+| `tracker.py` | `setup`, `milestone`, `epic`, `story`, `task`, `claim`, `next [--milestone]`, `status`, `release`, `mine`, `board`, `coordinator [--take\|--join\|--leave\|--check]`, `relabel [--apply]`, `deployed`, `cleanup` |
+| `work_queue.py` | `[--queues] [--milestone] [--models] [--json]` |
 | `decision.py` | `init`, `new`, `status`, `list`, `index`, `pending`, `review`, `for-ticket`, `check --pr [--coordinator]` |
 | `adr.py` | legacy `docs/adr/NNNN` folders only |
 | `release.py` | `plan`, `promote`, `staging --pr`, `prod [--done]`, `status` |

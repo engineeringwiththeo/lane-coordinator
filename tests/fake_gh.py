@@ -12,6 +12,7 @@ class FakeGitHub:
     def __init__(self):
         self._issues, self._comments, self._labels, self._milestones, self.subs = {}, {}, set(), {}, []
         self.prs = {}
+        self.descriptions = {}
         self._tags, self.releases, self.parents, self.ahead_by = {}, [], {}, 0
         self.ms_meta = {}
         self.now = None  # when set, changes stamp issues' updated_at with it
@@ -124,6 +125,23 @@ class FakeGitHub:
 
     def create_label(self, name, color, description=""):
         self._labels.add(name)
+        self.descriptions[name] = description
+
+    def label_descriptions(self):
+        return {l: self.descriptions.get(l, "") for l in self._labels}
+
+    def label_description(self, name):
+        return self.descriptions.get(name, "") if name in self._labels else None
+
+    def describe_label(self, name, description):
+        self.descriptions[name] = description
+
+    def rename_label(self, name, new_name):
+        assert new_name not in self._labels, "already_exists"
+        self._labels.remove(name)
+        self._labels.add(new_name)
+        for i in self._issues.values():
+            i["labels"] = [new_name if l == name else l for l in i["labels"]]
 
     def milestones(self):
         return dict(self._milestones)

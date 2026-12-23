@@ -1,11 +1,17 @@
 """Tracker tests against an in-memory GitHub. Run: python3 -I -m unittest discover -s tests"""
-import os, subprocess, sys, tempfile, unittest
+import contextlib, io, json, os, subprocess, sys, tempfile, unittest
 from datetime import datetime, timezone
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "skills", "lane-coordinator", "scripts"))
 sys.path.insert(0, HERE)
+import adr  # noqa: E402
+import common  # noqa: E402
 import dag  # noqa: E402
+import decision  # noqa: E402
+import release  # noqa: E402
+import roadmap  # noqa: E402
 import tracker as tr  # noqa: E402
 from fake_gh import FakeGitHub  # noqa: E402
 
@@ -142,13 +148,13 @@ class Create(unittest.TestCase):
         gh.create_milestone("M1")
         e = tr.create(gh, T, "epic", "Billing", key="billing", milestone="M1")
         s = tr.create(gh, T, "story", "Invoices", epic="billing", feature="invoicing", size="M", priority="p1",
-                      depends="#99", lane="4")
+                      depends="#99", queue="4", areas=["api", "ui"])
         k = tr.create(gh, T, "task", "PDF export", story=s["issue"])
         si, ki = gh.issue(s["issue"]), gh.issue(k["issue"])
         self.assertEqual(si["milestone"], "M1")  # inherited from the epic
-        for l in ("type:story", "epic:billing", "feature:invoicing", "size:M", "priority:p1", "lane:04", "status:todo"):
+        for l in ("type:story", "epic:billing", "feature:invoicing", "size:M", "priority:p1", "queue:04", "area:api", "area:ui", "status:todo"):
             self.assertIn(l, si["labels"])
-        for l in ("type:task", "epic:billing", "feature:invoicing", "lane:04", "priority:p1", "status:todo"):
+        for l in ("type:task", "epic:billing", "feature:invoicing", "queue:04", "area:api", "area:ui", "priority:p1", "status:todo"):
             self.assertIn(l, ki["labels"])
         self.assertEqual(ki["milestone"], "M1")
         self.assertIn(f"Parent: #{e['issue']}", si["body"])
@@ -288,6 +294,174 @@ class Cleanup(unittest.TestCase):
         self.assertFalse(os.path.exists(self.wt))
         with self.assertRaisesRegex(tr.Fail, "main checkout"):
             tr.cleanup(self.main, "integration", remove=True, merged_check=lambda b, c: True)
+
+
+class CoordinatorMachine(unittest.TestCase):
+    """Coordinator work runs only on the recorded machine, whatever session number is claimed."""
+    T = tr.tracker_cfg({"tracker": {"project": "acme", "repo": "o/acme"}}, "/x/acme")
+
+    def setUp(self):
+        self.gh = FakeGitHub()
+        self.gh.seed(1, "a", ["status:merging", "acme-03"])
+        self.gh.seed(2, "b", ["status:todo", "lane:01"])
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        cfg = {"integration_branch": "integration", "tracker": {"project": "acme", "repo": "o/acme"}}
+        os.makedirs(os.path.join(self.tmp.name, "docs"))
+        with open(os.path.join(self.tmp.name, "docs", "roadmap.md"), "w") as fh:
+            fh.write("## M1\n### auth — Accounts\n")
+        for target, value in [(m + ".load_json", lambda *a, **k: cfg) for m in
+                              ("tracker", "release", "roadmap", "decision", "adr")] + \
+                             [("tracker.GitHub", lambda *a, **k: self.gh), ("release.GitHub", lambda *a, **k: self.gh),
+                              ("ghapi.GitHub", lambda *a, **k: self.gh)]:
+            p = mock.patch(target, value); p.start(); self.addCleanup(p.stop)
+        env = mock.patch.dict(os.environ); env.start(); self.addCleanup(env.stop)
+        os.environ.pop("LANE_SESSION", None)
+
+    def run_on(self, machine, *argv, mod=tr):
+        out = io.StringIO()
+        with mock.patch("tracker.machine_id", lambda: machine), contextlib.redirect_stdout(out):
+            mod.main(["--repo", self.tmp.name, *argv])
+        return out.getvalue()
+
+    def refused(self, machine, why, *argv, mod=tr):
+        before = (self.gh.issues(state="all"), self.gh.labels(), dict(self.gh.descriptions))
+        with self.assertRaisesRegex(tr.Fail, why):
+            self.run_on(machine, *argv, mod=mod)
+        self.assertEqual((self.gh.issues(state="all"), self.gh.labels(), self.gh.descriptions), before)
+
+    COMMANDS = [(tr, ("status", "1", "merged")), (tr, ("status", "1", "cancelled", "--force")),
+                (tr, ("--session", "00", "status", "1", "merged")), (tr, ("claim", "2")), (tr, ("next",)),
+                (tr, ("release", "1")), (tr, ("deployed", "--issues", "1")), (tr, ("relabel", "--apply")),
+                (tr, ("coordinator", "--check")), (release, ("promote",)), (release, ("staging", "--pr", "5")),
+                (release, ("prod",)), (roadmap, ("sync", "--apply")), (decision, ("status", "ADR-001", "approved")),
+                (decision, ("status", "ADR-001", "approved", "--force")),
+                (adr, ("status", "1", "accepted")), (adr, ("status", "1", "accepted", "--force"))]
+
+    def test_refused_until_recorded_and_then_on_every_other_machine(self):
+        for mod, argv in self.COMMANDS:
+            with self.subTest(argv=argv):
+                self.refused("aaa", "no machine is recorded", *argv, mod=mod)
+        self.run_on("aaa", "coordinator", "--take")
+        for mod, argv in self.COMMANDS:
+            with self.subTest(argv=argv):
+                self.refused("bbb", r"coordinator's machine \(aaa\)", *argv, mod=mod)
+
+    def test_worker_sessions_are_refused_even_with_force(self):
+        self.run_on("aaa", "coordinator", "--take")
+        os.environ["LANE_SESSION"] = "03"
+        for argv in (("status", "1", "merged", "--force"), ("relabel", "--apply"), ("coordinator", "--check")):
+            self.refused("aaa", "only the coordinator", *argv)
+        self.refused("aaa", "not the coordinator", "coordinator", "--take", "--force")
+        for mod, argv in ((release, ("prod",)), (roadmap, ("sync", "--apply")),
+                          (decision, ("status", "ADR-001", "approved", "--force")),
+                          (adr, ("status", "1", "accepted", "--force"))):
+            self.refused("aaa", "you are 03", *argv, mod=mod)
+
+    def test_coordinator_and_numbered_sessions_carry_on(self):
+        self.run_on("aaa", "coordinator", "--take")
+        self.run_on("aaa", "coordinator", "--check")
+        self.run_on("aaa", "status", "1", "merged")
+        self.assertIn("status:merged", self.gh.issue(1)["labels"])
+        os.environ["LANE_SESSION"] = "21"  # a worker on the second machine
+        self.run_on("bbb", "claim", "2")
+        self.assertIn("acme-21", self.gh.issue(2)["labels"])
+        self.assertIn('"this_machine": "bbb"', self.run_on("bbb", "coordinator"))
+
+    def test_moving_the_coordinator_takes_force(self):
+        self.run_on("aaa", "coordinator", "--take")
+        self.run_on("aaa", "coordinator", "--take")  # again: no change
+        self.refused("bbb", "ask the owner", "coordinator", "--take")
+        self.run_on("bbb", "coordinator", "--take", "--force")
+        self.run_on("bbb", "coordinator", "--check")
+        self.refused("aaa", r"\(bbb\)", "coordinator", "--check")
+
+    def roles(self, machine):
+        r = json.loads(self.run_on(machine, "coordinator"))
+        return r["coordinator_machine"], [(s["session"], s["machine"]) for s in r["sub_coordinators"]], r["this_role"]
+
+    def test_join_and_leave(self):
+        self.run_on("aaa", "coordinator", "--take")
+        self.refused("bbb", "its own session number", "coordinator", "--join")
+        os.environ["LANE_SESSION"] = "20"
+        self.refused("aaa", "coordinator's machine", "coordinator", "--join")
+        self.run_on("bbb", "coordinator", "--join")
+        self.assertEqual(self.roles("bbb"), ("aaa", [("20", "bbb")], "sub-coordinator"))
+        self.refused("ccc", "already leads machine bbb", "coordinator", "--join")
+        self.refused("bbb", "only the coordinator", "coordinator", "--check")
+        os.environ["LANE_SESSION"] = "21"
+        self.refused("bbb", "session 20 leads", "coordinator", "--leave")  # a worker can't end the machine's role
+        self.run_on("bbb", "coordinator", "--join")                        # a new lead session replaces the old one
+        self.assertEqual(self.roles("bbb")[1], [("21", "bbb")])
+        self.run_on("bbb", "coordinator", "--leave")
+        self.assertEqual(self.roles("bbb"), ("aaa", [], None))
+        self.refused("bbb", "no role", "coordinator", "--leave")
+
+    def test_no_new_work_without_a_coordinator_but_running_lanes_can_save(self):
+        os.environ["LANE_SESSION"] = "03"  # already holds #1, which is in merging
+        for argv in (("claim", "2"), ("claim", "2", "--force"), ("next",)):
+            self.refused("bbb", "no new work starts", *argv)
+        self.run_on("bbb", "status", "1", "in-progress", "--note", "saved in draft PR #9")
+        self.run_on("bbb", "status", "1", "merging", "--pr", "9")
+        self.assertIn("acme-03", self.gh.issue(1)["labels"])
+
+    def test_swap_the_two_roles(self):
+        self.run_on("aaa", "coordinator", "--take")
+        os.environ["LANE_SESSION"] = "20"
+        self.run_on("bbb", "coordinator", "--join")
+        self.refused("aaa", "you are 20", "coordinator", "--leave")
+        os.environ.pop("LANE_SESSION")
+        self.run_on("aaa", "coordinator", "--leave")  # step down: nobody can merge until someone takes it
+        self.refused("aaa", "no machine is recorded", "coordinator", "--check")
+        self.run_on("bbb", "coordinator", "--take")   # promoted, without --force, and no longer a sub-coordinator
+        self.assertEqual(self.roles("bbb"), ("bbb", [], "coordinator"))
+        os.environ["LANE_SESSION"] = "01"
+        self.run_on("aaa", "coordinator", "--join")   # demoted
+        self.assertEqual(self.roles("aaa"), ("bbb", [("01", "aaa")], "sub-coordinator"))
+
+    def test_machine_id_is_stable_and_short(self):
+        self.assertRegex(common.machine_id(), r"^[0-9a-f]{10}$")
+        self.assertEqual(common.machine_id(), common.machine_id())
+
+
+class Relabel(unittest.TestCase):
+    """lane:NN → queue:NN, the change of name in 0.10."""
+
+    def setUp(self):
+        self.gh = FakeGitHub()
+        self.gh.seed(1, "a", ["lane:01", "status:todo"])
+        self.gh.seed(2, "b", ["lane:01"], state="closed")
+        self.gh.seed(3, "c", ["lane:02"])
+        self.gh.seed(4, "d", ["lane:02", "queue:03"])  # already changed over: its queue label wins
+        self.gh.seed(5, "e", ["lane:03"])              # queue:03 exists, so this one moves
+        self.gh.seed(6, "f", ["area:api", "acme-01"])
+
+    def labels(self):
+        return {i["number"]: sorted(i["labels"]) for i in self.gh.issues(state="all")}
+
+    def test_plan_changes_nothing_and_names_every_issue(self):
+        before, names = self.labels(), self.gh.labels()
+        self.assertEqual(tr.plan_relabel(self.gh), [
+            {"from": "lane:01", "to": "queue:01", "how": "rename", "issues": [1, 2], "drop_from": []},
+            {"from": "lane:02", "to": "queue:02", "how": "rename", "issues": [3], "drop_from": [4]},
+            {"from": "lane:03", "to": "queue:03", "how": "move", "issues": [5], "drop_from": []}])
+        self.assertEqual((self.labels(), self.gh.labels()), (before, names))
+
+    def test_apply_then_nothing_left(self):
+        self.gh.now = "2027-01-01T00:00:00Z"
+        tr.apply_relabel(self.gh, tr.plan_relabel(self.gh))
+        self.assertEqual(self.labels(), {1: ["queue:01", "status:todo"], 2: ["queue:01"], 3: ["queue:02"],
+                                         4: ["queue:03"], 5: ["queue:03"], 6: ["acme-01", "area:api"]})
+        self.assertNotEqual(self.gh.issue(1)["updated_at"], self.gh.now)  # renaming doesn't hide a stale claim
+        self.assertEqual(tr.plan_relabel(self.gh), [])
+
+    def test_task_of_an_old_story_gets_a_queue(self):
+        self.gh.seed(7, "story", ["type:story", "lane:05", "area:api"])
+        t = tr.tracker_cfg({"tracker": {"project": "acme"}}, "/x/acme")
+        self.assertEqual([l for l in tr.create(self.gh, t, "task", "x", story=7)["labels"]
+                          if l[:4] in ("lane", "queu", "area")], ["queue:05", "area:api"])
+        self.assertIn("area:ui", tr.create(self.gh, t, "task", "y", story=7, areas=["ui"])["labels"])
+        self.assertNotIn("area:api", tr.create(self.gh, t, "task", "z", story=7, areas=["ui"])["labels"])
 
 
 if __name__ == "__main__":

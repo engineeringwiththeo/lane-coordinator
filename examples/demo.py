@@ -24,12 +24,12 @@ Goal: People can create an account, sign in and keep a profile.
 Exit: Sign-up to profile works end to end in staging.
 
 ### auth — Accounts and sign-in
-Lane: 01
+Queue: 01
 Depends on: ADR-001
 Email sign-up, sign-in, sessions and password reset.
 
 ### profiles — Member profiles
-Lane: 02
+Queue: 02
 
 ## M2 — Billing
 Due: 2027-03-31
@@ -37,7 +37,7 @@ Goal: Members can choose a plan and pay.
 Exit: A real card payment succeeds in staging.
 
 ### billing — Plans, checkout and receipts
-Lane: 03
+Queue: 03
 Depends on: BDR-001
 
 ## M3 — Launch
@@ -45,7 +45,7 @@ Due: 2027-05-01
 Goal: A public site that explains the product and its prices.
 
 ### site — Public site
-Lane: 04
+Queue: 04
 """
 
 
@@ -235,22 +235,22 @@ def _plan(release, gh, t, rc):
 def _action(a):
     what = {"create_milestone": lambda: f'{a["title"]} (due {a["due"]})',
             "update_milestone": lambda: a["title"],
-            "create_epic": lambda: f'{a["key"]} — {a["title"]} → {a["milestone"]}, lane {a["lane"]}',
+            "create_epic": lambda: f'{a["key"]} — {a["title"]} → {a["milestone"]}, queue {a["lane"]}',
             "move_epic": lambda: f'#{a["issue"]} {a["key"]}: {a["from"]} → {a["to"]}',
-            "set_lane": lambda: f'#{a["issue"]} {a["key"]} → lane {a["lane"]}',
+            "set_queue": lambda: f'#{a["issue"]} {a["key"]} → queue {a["lane"]}',
             "close_milestone": lambda: a["title"], "ensure_label": lambda: a["label"]}[a["do"]]()
     return f"{a['do']:<17} {what}"
 
 
 def _trim_queue(report):
-    """Keep the guide readable: the full report, minus the long per-lane queues."""
+    """Keep the guide readable: the full report, minus the long queues."""
     out, skip = [], False
     for line in report.split("\n"):
-        if line.startswith("## Lane queues"):
+        if line.startswith("## Queues"):
             skip = True
-            out.append("## Lane queues (top 10)\n\n… one ranked list per lane …\n")
+            out.append("## Queues (top 10)\n\n… one ranked list per queue …\n")
             continue
-        if skip and line.startswith("## ") and not line.startswith("## Lane queues"):
+        if skip and line.startswith("## ") and not line.startswith("## Queues"):
             skip = False
         if not skip:
             out.append(line)

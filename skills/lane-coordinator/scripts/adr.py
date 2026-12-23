@@ -9,7 +9,7 @@ Usage: python3 -I adr.py [--repo PATH] [--session NN] <command> ...
   status NNNN accepted|rejected|deprecated|proposed [--note TEXT]
   status NNNN superseded --by MMMM       change an ADR's status: coordinator only (also marks MMMM "Supersedes")
   list [--status S] [--json]             every ADR with its status and the tickets that name it
-  pending [--lanes ..] [--data SNAP]     Proposed ADRs ranked by the work they block (from the DAG): what to get
+  pending [--queues ..] [--data SNAP]     Proposed ADRs ranked by the work they block (from the DAG): what to get
                                          decided next
   for-ticket N                           the ADRs a ticket, its parent story and its epic name: paste into the brief
   check --pr N [--coordinator]           review gate: ADRs the PR and its tickets rely on must exist and be
@@ -260,7 +260,7 @@ def main(argv=None):
     s = sub.add_parser("status"); s.add_argument("num"); s.add_argument("state", choices=STATES)
     s.add_argument("--by"); s.add_argument("--note"); s.add_argument("--force", action="store_true")
     s = sub.add_parser("list"); s.add_argument("--status", choices=STATES); s.add_argument("--json", action="store_true")
-    s = sub.add_parser("pending"); s.add_argument("--lanes"); s.add_argument("--data")
+    s = sub.add_parser("pending"); s.add_argument("--queues", "--lanes", dest="queues"); s.add_argument("--data")
     s = sub.add_parser("for-ticket"); s.add_argument("issue", type=int)
     s = sub.add_parser("check"); s.add_argument("--pr", type=int, required=True)
     s.add_argument("--coordinator", action="store_true", help="the coordinator's own decision PR: status changes allowed")
@@ -282,9 +282,7 @@ def main(argv=None):
         out(new(d, a.title, a.issue, a.supersedes, a.relates, a.owner))
     elif a.cmd == "status":
         t = tr.tracker_cfg(cfg, root)
-        session = (a.session or tr.infer_session(t, a.repo)).zfill(2)
-        if session != t["coordinator_session"] and not a.force:
-            raise Fail(f"only the coordinator (session {t['coordinator_session']}) decides ADRs; you are {session}")
+        tr.require_coordinator(github, t, a.session or tr.infer_session(t, a.repo), "decides ADRs")
         out(set_status(d, a.num, a.state, a.by, a.note))
     elif a.cmd == "list":
         rows = [x for x in scan(d) if not a.status or x["status"] == a.status]
@@ -295,7 +293,7 @@ def main(argv=None):
                 print(f"ADR-{x['num']}  {x['status']:<11} {x['title']}")
     elif a.cmd == "pending":
         import work_queue
-        lanes = [l.strip() for l in (a.lanes or "").split(",") if l.strip()] or None
+        lanes = [l.strip() for l in (a.queues or "").split(",") if l.strip()] or None
         r, _ = work_queue.compute(a.repo, lanes, data_path=a.data)
         sys.stdout.write(render_pending(pending(scan(d), r)))
     elif a.cmd == "for-ticket":

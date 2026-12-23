@@ -1,6 +1,6 @@
 # The work queue (dependency DAG)
 
-`scripts/work_queue.py` answers one question: what should each lane pick up next? It reads stories and their dependencies, works out what is done from GitHub, and ranks what is ready. It never writes to GitHub.
+`scripts/work_queue.py` answers one question: what should each queue's session pick up next? It reads stories and their dependencies, works out what is done from GitHub, and ranks what is ready. It never writes to GitHub.
 
 ## Where stories come from (`config.queue.source`)
 
@@ -13,8 +13,8 @@ Every GitHub issue is a story, except those labelled `epic_issue_label`. If any 
 | id | `#<number>` |
 | size | a `size:S`, `size:M` or `size:L` label |
 | priority | a `priority:p0`…`p3` label |
-| epic | an `epic:NN` label (used for lane inheritance and `EPIC NN` dependencies) |
-| lane | a label matching `lane_label` (default `lane:NN`) |
+| epic | an `epic:NN` label (used for queue inheritance and `EPIC NN` dependencies) |
+| queue | a label matching `queue_label` (default `queue:NN`, and the older `lane:NN`) |
 | dependencies | lines in the body that start `Depends on:` or `Blocked by:` (bold is fine), such as `Depends on: #12, #15, ADR-0003` |
 
 ### `"backlog"` (a markdown planning file)
@@ -47,7 +47,7 @@ Set `queue.backlog` to the file's path. Each story is a level-3 heading in this 
 - **In progress:** an open PR references it.
 - **Ready:** not done, not in progress, and every dependency is satisfied.
 
-## Ranking and lanes
+## Ranking and queues
 
 Ready items are sorted by:
 1. **unblock weight**: not-done stories transitively waiting on this one;
@@ -56,9 +56,9 @@ Ready items are sorted by:
 4. **size** (S first);
 5. **id**.
 
-- **Lane assignment:** the `lane:NN` label, else the most common labelled lane in its epic, else the epic issue's lane.
-- **Next item per lane:** each `--lanes` lane takes the top of its own queue. A lane with nothing ready borrows the best item from unassigned or inactive lanes, and no item goes to two lanes.
-- **Paused lane owns a blocker:** the report warns when an inactive lane owns a not-done item that blocks others.
+- **Queue assignment:** the `queue:NN` label, else the most common labelled queue in its epic, else the epic issue's queue.
+- **Next item per queue:** each `--queues` queue offers its top item. A queue with nothing ready borrows the best item from unassigned or inactive queues, and no item is offered twice.
+- **Paused queue holds a blocker:** the report warns when an inactive queue holds a not-done item that blocks others.
 
 ## Reading the issue tracker
 
@@ -72,7 +72,7 @@ In issues mode, the planner reads everything `tracker.py` writes, so the plan al
 | `status:merged`, `staging`, `deployed`, `done`, `cancelled` | done |
 | `status:in-progress`, `testing`, `merging`, or a `<project>-NN` claim | in progress (shown with 🔒 and the session) |
 | `status:blocked` | not ready (listed under `status:blocked`) |
-| `epic:<key>` on stories, and `lane:NN` on the epic issue | lane inheritance, and `epic:<key>` dependencies |
+| `epic:<key>` on stories, and `queue:NN` on the epic issue | queue inheritance, and `epic:<key>` dependencies |
 | GitHub milestone (or a `milestone:` label) | ranking, the per-milestone report, `milestone:` dependencies, `--milestone` focus |
 
 ## Milestones
@@ -88,8 +88,8 @@ These are on by default in issues mode and can be switched with `queue.milestone
 
 | Flag | Effect |
 |---|---|
-| `--lanes 01,04` | active lanes (default: every lane seen) |
+| `--queues 01,04` | active queues (default: every queue seen). `--lanes` is the old name |
 | `--milestone M` | focus on one milestone and its blockers |
 | `--models` | appends the routed model for each next item (`kind:` and `stack:` labels sharpen it) |
-| `--json OUT` | writes the full graph: nodes with `dependsOn`, `blocks`, `unmet`, `weight`, `depth` |
+| `--json OUT` | writes the full graph (a queue is `lane` in these fields, so older readers keep working): nodes with `dependsOn`, `blocks`, `unmet`, `weight`, `depth` |
 | `--save-data F` / `--data F` | snapshot the GitHub data, or run from a snapshot (offline, tests) |

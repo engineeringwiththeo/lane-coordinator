@@ -176,13 +176,21 @@ class Lanes(unittest.TestCase):
         self.assertEqual(dag.thread_lanes(["04", "05"], [{"id": "A1", "lane": "04"}]),
                          [{"lane": "04", "id": "A1", "borrowed": False}, {"lane": "05", "id": None, "borrowed": False}])
 
+    def test_queue_labels_old_and_new(self):
+        q = lambda labels, **cfg: dag.queue_of(labels, dag.re.compile(dag.queue_label_pattern(cfg)))
+        self.assertEqual((q(["queue:04"]), q(["lane:04"]), q(["area:api"])), ("04", "04", None))
+        self.assertEqual(q(["lane:01", "queue:04"]), "04")  # both, mid-change: the new name wins
+        # Projects set up before 0.10 have the old default in config.json; they must read queue:NN too.
+        self.assertEqual(q(["queue:04"], lane_label=dag.OLD_QUEUE_LABEL), "04")
+        self.assertEqual(q(["team:7"], lane_label=r"^team:(\d+)$"), "7")  # a custom pattern still counts
+
     def test_inherit_and_paused(self):
         r = dag.build_queue(**fixture(lanes={2: "06", 3: "06", 6: "04"}), active_lanes=["04", "05"])
         self.assertEqual((r["nodes"]["E01-S01"]["lane"], r["nodes"]["E01-S01"]["laneSource"]), ("06", "epic"))
         self.assertEqual(r["pausedBlockers"][0], {"lane": "06", "id": "E01-S01", "weight": 4, "ready": True})
         self.assertEqual(r["assignments"], [{"lane": "04", "id": "E02-S01", "borrowed": False},
                                             {"lane": "05", "id": "E01-S01", "borrowed": True, "fromLane": "06"}])
-        self.assertIn("lane 06 is paused but owns E01-S01, which blocks 4", dag.render_report(r))
+        self.assertIn("queue 06 is paused but holds E01-S01, which blocks 4", dag.render_report(r))
 
 
 class IssuesSource(unittest.TestCase):
@@ -243,8 +251,8 @@ class Cli(unittest.TestCase):
                 json.dump({"issues": IssuesSource().data(), "prs": []}, fh)
             out = subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, "work_queue.py"), "--repo", repo,
                                   "--data", snap, "--models"], check=True, env=env, capture_output=True, text=True)
-            self.assertIn("**lane 01** (0 in progress): **#1** Auth schema", out.stdout)
-            self.assertIn("lane 01: #1 · M:feature:? → claude-haiku-5-5 (check stack floor)", out.stdout)
+            self.assertIn("**queue 01** (0 in progress): **#1** Auth schema", out.stdout)
+            self.assertIn("queue 01: #1 · M:feature:? → claude-haiku-5-5 (check stack floor)", out.stdout)
 
 
 if __name__ == "__main__":
