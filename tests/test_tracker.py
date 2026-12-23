@@ -142,13 +142,13 @@ class Create(unittest.TestCase):
         gh.create_milestone("M1")
         e = tr.create(gh, T, "epic", "Billing", key="billing", milestone="M1")
         s = tr.create(gh, T, "story", "Invoices", epic="billing", feature="invoicing", size="M", priority="p1",
-                      depends="#99", lane="4")
+                      depends="#99", queue="4", areas=["api", "ui"])
         k = tr.create(gh, T, "task", "PDF export", story=s["issue"])
         si, ki = gh.issue(s["issue"]), gh.issue(k["issue"])
         self.assertEqual(si["milestone"], "M1")  # inherited from the epic
-        for l in ("type:story", "epic:billing", "feature:invoicing", "size:M", "priority:p1", "lane:04", "status:todo"):
+        for l in ("type:story", "epic:billing", "feature:invoicing", "size:M", "priority:p1", "queue:04", "area:api", "area:ui", "status:todo"):
             self.assertIn(l, si["labels"])
-        for l in ("type:task", "epic:billing", "feature:invoicing", "lane:04", "priority:p1", "status:todo"):
+        for l in ("type:task", "epic:billing", "feature:invoicing", "queue:04", "area:api", "area:ui", "priority:p1", "status:todo"):
             self.assertIn(l, ki["labels"])
         self.assertEqual(ki["milestone"], "M1")
         self.assertIn(f"Parent: #{e['issue']}", si["body"])
@@ -288,6 +288,46 @@ class Cleanup(unittest.TestCase):
         self.assertFalse(os.path.exists(self.wt))
         with self.assertRaisesRegex(tr.Fail, "main checkout"):
             tr.cleanup(self.main, "integration", remove=True, merged_check=lambda b, c: True)
+
+
+class Relabel(unittest.TestCase):
+    """lane:NN → queue:NN, the change of name in 0.10."""
+
+    def setUp(self):
+        self.gh = FakeGitHub()
+        self.gh.seed(1, "a", ["lane:01", "status:todo"])
+        self.gh.seed(2, "b", ["lane:01"], state="closed")
+        self.gh.seed(3, "c", ["lane:02"])
+        self.gh.seed(4, "d", ["lane:02", "queue:03"])  # already changed over: its queue label wins
+        self.gh.seed(5, "e", ["lane:03"])              # queue:03 exists, so this one moves
+        self.gh.seed(6, "f", ["area:api", "acme-01"])
+
+    def labels(self):
+        return {i["number"]: sorted(i["labels"]) for i in self.gh.issues(state="all")}
+
+    def test_plan_changes_nothing_and_names_every_issue(self):
+        before, names = self.labels(), self.gh.labels()
+        self.assertEqual(tr.plan_relabel(self.gh), [
+            {"from": "lane:01", "to": "queue:01", "how": "rename", "issues": [1, 2], "drop_from": []},
+            {"from": "lane:02", "to": "queue:02", "how": "rename", "issues": [3], "drop_from": [4]},
+            {"from": "lane:03", "to": "queue:03", "how": "move", "issues": [5], "drop_from": []}])
+        self.assertEqual((self.labels(), self.gh.labels()), (before, names))
+
+    def test_apply_then_nothing_left(self):
+        self.gh.now = "2027-01-01T00:00:00Z"
+        tr.apply_relabel(self.gh, tr.plan_relabel(self.gh))
+        self.assertEqual(self.labels(), {1: ["queue:01", "status:todo"], 2: ["queue:01"], 3: ["queue:02"],
+                                         4: ["queue:03"], 5: ["queue:03"], 6: ["acme-01", "area:api"]})
+        self.assertNotEqual(self.gh.issue(1)["updated_at"], self.gh.now)  # renaming doesn't hide a stale claim
+        self.assertEqual(tr.plan_relabel(self.gh), [])
+
+    def test_task_of_an_old_story_gets_a_queue(self):
+        self.gh.seed(7, "story", ["type:story", "lane:05", "area:api"])
+        t = tr.tracker_cfg({"tracker": {"project": "acme"}}, "/x/acme")
+        self.assertEqual([l for l in tr.create(self.gh, t, "task", "x", story=7)["labels"]
+                          if l[:4] in ("lane", "queu", "area")], ["queue:05", "area:api"])
+        self.assertIn("area:ui", tr.create(self.gh, t, "task", "y", story=7, areas=["ui"])["labels"])
+        self.assertNotIn("area:api", tr.create(self.gh, t, "task", "z", story=7, areas=["ui"])["labels"])
 
 
 if __name__ == "__main__":

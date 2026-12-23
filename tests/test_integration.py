@@ -27,14 +27,14 @@ class TrackerDrivesThePlanner(unittest.TestCase):
         new = lambda kind, title, **kw: tr.create(gh, self.t, kind, title, **kw)["issue"]
         self.auth = new("epic", "Accounts and sign-in", key="auth", milestone="M1 — Foundation")
         self.billing = new("epic", "Billing", key="billing", milestone="M2 — Billing")
-        gh.add_labels(self.billing, ["lane:02"])  # the epic issue owns lane 02; its stories inherit it
-        self.A = new("story", "Sign-up", epic="auth", lane="01", size="M", priority="p1")
+        gh.add_labels(self.billing, ["queue:02"])  # the epic issue is in queue 02; its stories inherit it
+        self.A = new("story", "Sign-up", epic="auth", queue="01", size="M", priority="p1")
         self.B = new("story", "Plans table", epic="billing", size="S", priority="p2")
         self.C = new("story", "Invoices", epic="billing", size="L", priority="p1")
         self.C1 = new("task", "Invoice model", story=self.C, size="S")
         self.C2 = new("task", "Invoice PDF", story=self.C, size="M", depends=f"#{self.C1}")
         # An M1 story that waits on the M2 ticket B: B must be planned as M1 work.
-        self.D = new("story", "Plan picker at sign-up", epic="auth", lane="01", depends=f"#{self.B}")
+        self.D = new("story", "Plan picker at sign-up", epic="auth", queue="01", depends=f"#{self.B}")
         self.E = new("story", "Launch checklist", epic="billing", depends="milestone:M1")
 
     def tearDown(self):
@@ -75,8 +75,8 @@ class TrackerDrivesThePlanner(unittest.TestCase):
                          ("in-progress", ["acme-02"]))
         # One ticket per session: 02 can't take another until B moves on.
         self.assertFalse(tr.next_ticket(self.gh, self.t, "02", self.repo, data=data())["claimed"])
-        # Session 03 (no lane of its own) may borrow only from paused lanes; with lane 02 paused and the focus on
-        # M2, it gets the invoice model task. While lane 02 is active, its work stays with it.
+        # Session 03 (no queue of its own) may borrow only from paused queues; with queue 02 paused and the focus on
+        # M2, it gets the invoice model task. While queue 02 is active, its work stays with it.
         self.assertFalse(tr.next_ticket(self.gh, self.t, "03", self.repo, data=data(), milestone="M2")["claimed"])
         got = tr.next_ticket(self.gh, self.t, "03", self.repo, lanes=["01", "03"], data=data(), milestone="M2")
         self.assertEqual(got["issue"], self.C1)

@@ -129,6 +129,9 @@ class GitHub:
     def create_label(self, name, color, description=""):
         self.api("POST", self._r("/labels"), {"name": name, "color": color, "description": description})
 
+    def rename_label(self, name, new_name):
+        self.api("PATCH", self._r(f"/labels/{urllib.parse.quote(name, safe='')}"), {"new_name": new_name})
+
     def milestones(self):
         return {m["title"]: m["number"] for m in self.api("GET", self._r("/milestones?state=all&per_page=100"),
                                                           paginate=True)}

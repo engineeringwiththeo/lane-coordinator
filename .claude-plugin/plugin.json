@@ -1,6 +1,6 @@
 {
   "name": "lane-coordinator",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Run a repo as an Opus coordinator with parallel worker sessions, driven by a roadmap: milestones and epics synced to GitHub, ticket tracking (story/task, status workflow, session claims), a dependency-DAG planner, a decision registry (business, product, technical and operational records with a full lifecycle) that gates work and review, periodic releases to staging and production, per-milestone status with forecasts, model routing and a cost ledger.",
   "author": {
     "name": "engineeringwiththeo",

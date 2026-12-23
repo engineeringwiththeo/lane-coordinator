@@ -7,14 +7,16 @@ Usage: python3 -I tracker.py [--repo PATH] [--session NN] <command> ...
   milestone NAME [--due YYYY-MM-DD]                 create a milestone (GitHub milestone, or a label in label mode)
   epic TITLE --key SLUG [--milestone M] [--feature F] [--body TEXT]
   story TITLE --epic SLUG [--feature F] [--milestone M] [--size S|M|L] [--priority pN] [--depends "#12, ADR-0003"]
-              [--lane NN] [--body TEXT]             a sub-issue of the epic; inherits its milestone
-  task TITLE --story N [--size] [--depends] [--body] a sub-issue of the story; inherits epic/feature/milestone/lane
+              [--queue NN] [--area a,b] [--body TEXT]  a sub-issue of the epic; inherits its milestone
+  task TITLE --story N [--size] [--depends] [--area] [--body]  a sub-issue of the story; inherits its epic, feature,
+                                                    milestone, queue and areas
   claim N [--force]                                 claim a ticket for this session (race-safe)
-  next [--lanes 01,02] [--milestone M] [--dry-run]  claim the best ready ticket from the DAG work queue
+  next [--queues 01,02] [--milestone M] [--dry-run]  claim the best ready ticket from the DAG work queue
   status N STATE [--note TEXT] [--pr N] [--force]   move a ticket through the workflow
   release N [--note TEXT]                           give a claim back (status → todo)
   mine                                              this session's claimed tickets
   board [--milestone M] [--epic SLUG] [--json OUT]  status counts per milestone and epic, claims, stale and odd tickets
+  relabel [--apply]                                 rename lane:NN labels to queue:NN; a dry run unless --apply
   deployed (--from-pr N | --issues 1,2)             move merged tickets to deployed (e.g. after a promotion PR)
 
   cleanup [--worktree PATH] [--remove] [--force]   after your ticket merged: delete its branch, reset the worktree
@@ -222,6 +224,10 @@ def milestone_ref(gh, t, name):
     return ms[name], []
 
 
+def queue_label(queue):
+    return f"queue:{str(queue).zfill(2)}"
+
+
 def ensure_labels(gh, names, have=None):
     have = gh.labels() if have is None else have
     for name in names:
@@ -250,7 +256,7 @@ def _body(text, parent=None, depends=None):
 
 
 def create(gh, t, kind, title, *, key=None, epic=None, story=None, milestone=None, feature=None, size=None,
-           priority=None, depends=None, lane=None, body=""):
+           priority=None, depends=None, queue=None, areas=(), body=""):
     labels, ms_num, parent = [f"type:{kind}"], None, None
     if kind == "epic":
         labels.append(f"epic:{key}")
@@ -270,7 +276,9 @@ def create(gh, t, kind, title, *, key=None, epic=None, story=None, milestone=Non
     elif kind == "task":
         s = gh.issue(story)
         parent = s
-        labels += [l for l in s["labels"] if re.match(r"^(epic|feature|milestone|lane|priority):", l)]
+        labels += [l for l in s["labels"] if re.match(r"^(epic|feature|milestone|priority):", l)]
+        queue = queue or dag.queue_of(s["labels"], re.compile(dag.DEFAULTS["queue_label"]))
+        areas = areas or [l[5:] for l in s["labels"] if l.startswith("area:")]
         if t["milestone_mode"] != "label" and s["milestone"]:
             ms_num, _ = milestone_ref(gh, t, s["milestone"])
     if feature:
@@ -279,8 +287,9 @@ def create(gh, t, kind, title, *, key=None, epic=None, story=None, milestone=Non
         labels.append(f"size:{size.upper()}")
     if priority:
         labels.append(f"priority:{priority if priority.startswith('p') else 'p' + priority}")
-    if lane:
-        labels.append(f"lane:{str(lane).zfill(2)}")
+    if queue:
+        labels.append(queue_label(queue))
+    labels += [f"area:{a}" for a in areas]
     labels.append(t["status_prefix"] + "todo")
     labels = list(dict.fromkeys(labels))
     ensure_labels(gh, labels)
@@ -288,6 +297,37 @@ def create(gh, t, kind, title, *, key=None, epic=None, story=None, milestone=Non
     if parent:
         gh.add_sub_issue(parent["number"], issue["id"])
     return {"issue": issue["number"], "labels": labels, "parent": parent["number"] if parent else None}
+
+
+# ─── lane:NN → queue:NN ──────────────────────────────────────────────────────────────────────────
+
+def plan_relabel(gh):
+    """What `relabel` would do, one entry per lane:NN label. A label is renamed in place when queue:NN doesn't exist
+    yet: GitHub keeps it on every issue and PR, and the issues' update times (which stale claims use) don't move.
+    Otherwise its issues get queue:NN one by one. An issue that already has a queue label just loses lane:NN."""
+    names, issues, plan = gh.labels(), gh.issues(state="all"), []
+    for old in sorted(l for l in names if re.match(r"^lane:\d+$", l)):
+        new = queue_label(old[5:])
+        on = [i for i in issues if old in i["labels"]]
+        has_queue = [i["number"] for i in on if any(re.match(r"^queue:\d+$", l) for l in i["labels"])]
+        move = [i["number"] for i in on if i["number"] not in has_queue]
+        rename = new not in names and new not in {p["to"] for p in plan}
+        if rename or on:
+            plan.append({"from": old, "to": new, "how": "rename" if rename else "move", "issues": move,
+                         "drop_from": has_queue})
+    return plan
+
+
+def apply_relabel(gh, plan):
+    for p in plan:
+        for n in p["drop_from"]:
+            gh.remove_label(n, p["from"])
+        if p["how"] == "rename":
+            gh.rename_label(p["from"], p["to"])
+            continue
+        for n in p["issues"]:  # add first: a stop halfway leaves both labels, never none
+            gh.add_labels(n, [p["to"]])
+            gh.remove_label(n, p["from"])
 
 
 # ─── reports ─────────────────────────────────────────────────────────────────────────────────────
@@ -417,16 +457,16 @@ def next_ticket(gh, t, session, repo, lanes=None, dry_run=False, tries=5, milest
     active = set(r["activeLanes"])
     cands = [n for n in ready if n["lane"] == lane] + [n for n in ready if n["lane"] is None or n["lane"] not in active]
     if dry_run:
-        return {"candidates": [{"id": n["id"], "issue": n["issue"], "lane": n["lane"]} for n in cands[:tries]]}
+        return {"candidates": [{"id": n["id"], "issue": n["issue"], "queue": n["lane"]} for n in cands[:tries]]}
     for n in cands[:tries]:
         try:
             res = claim(gh, t, n["issue"], session)
         except Fail:
             continue
         if res["claimed"]:
-            return {**res, "id": n["id"], "title": n["title"], "size": n["size"], "lane": n["lane"],
+            return {**res, "id": n["id"], "title": n["title"], "size": n["size"], "queue": n["lane"],
                     "borrowed": n["lane"] != lane}
-    return {"claimed": False, "note": "nothing ready to claim for this lane"}
+    return {"claimed": False, "note": "nothing ready to claim for this queue"}
 
 
 def main(argv=None):
@@ -447,17 +487,22 @@ def main(argv=None):
         if kind == "epic":
             s.add_argument("--key", required=True); s.add_argument("--milestone")
         if kind == "story":
-            s.add_argument("--epic", required=True); s.add_argument("--milestone"); s.add_argument("--lane")
+            s.add_argument("--epic", required=True); s.add_argument("--milestone")
+            s.add_argument("--queue", "--lane", dest="queue")  # --lane: the name before 0.10
         if kind == "task":
             s.add_argument("--story", type=int, required=True)
+        if kind != "epic":
+            s.add_argument("--area", help="comma-separated parts of the repo it touches")
     s = sub.add_parser("claim"); s.add_argument("issue", type=int); s.add_argument("--force", action="store_true")
-    s = sub.add_parser("next"); s.add_argument("--lanes"); s.add_argument("--dry-run", action="store_true")
+    s = sub.add_parser("next"); s.add_argument("--queues", "--lanes", dest="queues")
+    s.add_argument("--dry-run", action="store_true")
     s.add_argument("--milestone")
     s = sub.add_parser("status"); s.add_argument("issue", type=int); s.add_argument("state")
     s.add_argument("--note"); s.add_argument("--pr", type=int); s.add_argument("--force", action="store_true")
     s = sub.add_parser("release"); s.add_argument("issue", type=int); s.add_argument("--note")
     sub.add_parser("mine")
     s = sub.add_parser("board"); s.add_argument("--milestone"); s.add_argument("--epic"); s.add_argument("--json")
+    s = sub.add_parser("relabel"); s.add_argument("--apply", action="store_true")
     s = sub.add_parser("deployed"); s.add_argument("--from-pr", type=int); s.add_argument("--issues")
     s = sub.add_parser("cleanup"); s.add_argument("--worktree"); s.add_argument("--remove", action="store_true")
     s.add_argument("--force", action="store_true")
@@ -492,12 +537,13 @@ def main(argv=None):
     elif a.cmd in ("epic", "story", "task"):
         out(create(gh, t, a.cmd, a.title, key=getattr(a, "key", None), epic=getattr(a, "epic", None),
                    story=getattr(a, "story", None), milestone=getattr(a, "milestone", None), feature=a.feature,
-                   size=a.size, priority=a.priority, depends=a.depends, lane=getattr(a, "lane", None), body=a.body))
+                   size=a.size, priority=a.priority, depends=a.depends, queue=getattr(a, "queue", None),
+                   areas=[x.strip() for x in (getattr(a, "area", None) or "").split(",") if x.strip()], body=a.body))
     elif a.cmd == "claim":
         out(claim(gh, t, a.issue, session, a.force))
     elif a.cmd == "next":
-        lanes = [l.strip() for l in (a.lanes or "").split(",") if l.strip()] or None
-        out(next_ticket(gh, t, session, a.repo, lanes, a.dry_run, milestone=a.milestone))
+        queues = [q.strip() for q in (a.queues or "").split(",") if q.strip()] or None
+        out(next_ticket(gh, t, session, a.repo, queues, a.dry_run, milestone=a.milestone))
     elif a.cmd == "status":
         out(set_status(gh, t, a.issue, a.state, session, a.note, a.pr, a.force))
     elif a.cmd == "release":
@@ -512,6 +558,13 @@ def main(argv=None):
         if a.json:
             with open(a.json, "w") as fh:
                 json.dump(b, fh, indent=2)
+    elif a.cmd == "relabel":
+        if a.apply and session != t["coordinator_session"]:
+            raise Fail(f"only the coordinator (session {t['coordinator_session']}) relabels the repo")
+        plan = plan_relabel(gh)
+        if a.apply:
+            apply_relabel(gh, plan)
+        out({"relabelled" if a.apply else "would_relabel": plan})
     elif a.cmd == "deployed":
         nums = dag.referenced_issues(gh.pr_body(a.from_pr)) if a.from_pr else \
             [int(x.strip().lstrip("#")) for x in (a.issues or "").split(",") if x.strip()]

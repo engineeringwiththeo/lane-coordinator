@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
-"""What each lane should pick up next: the dependency-DAG work queue.
+"""What each queue's session should pick up next: the dependency-DAG work queue.
 
-Usage: python3 -I work_queue.py [--repo PATH] [--lanes 01,04] [--milestone M] [--json OUT] [--models]
+Usage: python3 -I work_queue.py [--repo PATH] [--queues 01,04] [--milestone M] [--json OUT] [--models]
                                 [--data SNAPSHOT.json] [--save-data SNAPSHOT.json]
 
 Reads stories (config `queue.source`: "backlog" = story headings in a markdown file, "issues" = GitHub issues with
 `Depends on:` lines), ADR statuses (optional) and every issue and every PR into the integration branch (two `gh`
-calls), and prints a markdown report: next item per active lane, ranked ready queues, top blockers, what blocks the
+calls), and prints a markdown report: next item per active queue, ranked ready queues, top blockers, what blocks the
 rest, merged-but-open issues, unparsed dependencies and cycles. Read-only on GitHub.
 
+--queues     the active queues, the ones sessions are working from (--lanes is the old name and still works)
 --milestone  focus: only that milestone's tickets and their transitive blockers are queued and assigned
              ("M1" matches "M1 — Foundation"). Milestones are read by default in issues mode
              (config queue.milestones), which ranks earlier milestones first.
---models     adds the routed model for each lane's next item (size from the story; kind/stack from `kind:` and
+--models     adds the routed model for each queue's next item (size from the story; kind/stack from `kind:` and
              `stack:` issue labels if present, otherwise the size default plus a reminder to check the stack floor).
 --data       uses a saved {"issues": [...], "prs": [...]} snapshot instead of calling gh (tests, offline).
 --save-data  writes the fetched snapshot for later --data runs.
@@ -88,7 +89,7 @@ def queue_cfg(cfg, root):
     """dag config: label names from config.queue, plus the status prefix and session-label pattern from
     config.tracker so claimed and status-labelled tickets count as in progress / done / blocked."""
     q = {**DEFAULT_QUEUE, **(cfg.get("queue") or {})}
-    labels_cfg = {k: v for k, v in q.items() if k in dag.DEFAULTS}
+    labels_cfg = {k: v for k, v in q.items() if k in dag.DEFAULTS or k == "lane_label"}
     labels_cfg.setdefault("milestones", q["source"] == "issues")
     try:
         import tracker
@@ -158,14 +159,14 @@ def models_section(r, data, routing):
     for a in r["assignments"]:
         if a["id"]:
             n = r["nodes"][a["id"]]
-            hints.append(f"- lane {a['lane']}: {a['id']} · {model_hint(n, issues.get(n['issue']), routing)}")
+            hints.append(f"- queue {a['lane']}: {a['id']} · {model_hint(n, issues.get(n['issue']), routing)}")
     return "\n".join(hints) + "\n"
 
 
 def main():
     repo = arg("--repo")
     sd = state_dir(repo)
-    lanes = [l.strip() for l in (arg("--lanes") or "").split(",") if l.strip()] or None
+    lanes = [l.strip() for l in (arg("--queues") or arg("--lanes") or "").split(",") if l.strip()] or None
     r, data = compute(repo, lanes, arg("--data"), arg("--save-data"), focus=arg("--milestone"))
 
     report = dag.render_report(r)

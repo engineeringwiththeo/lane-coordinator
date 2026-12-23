@@ -1,11 +1,11 @@
 """The dependency-DAG work queue: pure logic, no network or disk (see work_queue.py for the CLI).
 
-Answers the coordinator's question, *what should each lane pick up next?*, from three inputs: stories (from a
+Answers the coordinator's question, *what should each queue's session pick up next?*, from three inputs: stories (from a
 backlog file or from GitHub issues), the issues and PRs on GitHub, and ADR statuses. An item is **ready** when it is
 not done, nobody has an open PR on it, and everything it depends on is satisfied. Ready items are ranked by how much
 not-done work they unblock (transitively), then priority, then the length of the chain hanging below them, then
-smaller first. Each active lane takes the top of its own queue; a lane with nothing ready borrows the best
-unassigned or paused-lane item.
+smaller first. Each active queue offers its top item; a queue with nothing ready borrows the best
+unassigned or paused-queue item. A queue was called a lane before 0.10, and the --json field names still say lane.
 
 Nothing here closes or edits an issue: "merged but still open" is reported for the coordinator to act on.
 Ported from a TypeScript work queue; field names stay camelCase so its --json output stays compatible.
@@ -22,7 +22,7 @@ DECISION_OK = {"approved", "implemented", "validated", "accepted"}
 
 # Project-specific names; work_queue.py overrides these from config.json.
 DEFAULTS = {
-    "lane_label": r"^lane:(\d+)$",
+    "queue_label": r"^(?:queue|lane):(\d+)$",  # lane:NN is the label's name before 0.10
     "epic_issue_label": "type:epic",
     "story_label": "type:story",
     "epic_label_prefix": "epic:",
@@ -32,6 +32,24 @@ DEFAULTS = {
     "session_label_re": None,  # e.g. ^acme-(\d+)$ : set by work_queue.py from the tracker config
     "milestones": False,       # read milestones: rank by them, `milestone:` deps, a per-milestone report
 }
+
+OLD_QUEUE_LABEL = r"^lane:(\d+)$"  # the default that init.sh copied into config.json (as lane_label) before 0.10
+
+
+def queue_label_pattern(cfg):
+    """The pattern for queue labels. `lane_label` is the setting's old name: a custom value there still counts, but
+    the old default means "not customised", so those projects read queue:NN too."""
+    old = cfg.get("lane_label")
+    if old and old != OLD_QUEUE_LABEL:
+        return old
+    return cfg.get("queue_label") or DEFAULTS["queue_label"]
+
+
+def queue_of(labels, queue_re):
+    """The ticket's queue. While a repo changes over, a ticket can carry both labels: queue:NN wins over lane:NN."""
+    found = [(l.startswith("lane:"), m.group(1)) for l in labels if (m := queue_re.match(l))]
+    return min(found, key=lambda f: f[0])[1] if found else None
+
 
 DONE_STATUSES = {"merged", "staging", "deployed", "done", "cancelled"}
 ACTIVE_STATUSES = {"in-progress", "testing", "merging"}
@@ -379,8 +397,8 @@ def find_cycles(edges):
 
 
 def thread_lanes(active_lanes, ready):
-    """Each active lane gets the top of its own ready queue; an empty lane borrows from unassigned or inactive
-    lanes; no item goes to two lanes. `ready` must already be in score order."""
+    """Each active queue gets its own top ready item; an empty queue borrows from unassigned or inactive
+    queues; no item goes to two queues. `ready` must already be in score order."""
     active, taken, out = set(active_lanes), set(), []
     for lane in active_lanes:
         own = next((r for r in ready if r["lane"] == lane and r["id"] not in taken), None)
@@ -412,7 +430,7 @@ def _most_common(values):
 
 def build_queue(stories, issues, prs, adrs, active_lanes=None, cfg=None):
     cfg = {**DEFAULTS, **(cfg or {})}
-    lane_re = re.compile(cfg["lane_label"])
+    queue_re = re.compile(queue_label_pattern(cfg))
     prio_re = re.compile(cfg["priority_label"])
     sess_re = re.compile(cfg["session_label_re"]) if cfg.get("session_label_re") else None
     sp = cfg["status_prefix"]
@@ -421,7 +439,7 @@ def build_queue(stories, issues, prs, adrs, active_lanes=None, cfg=None):
         return next((l[len(sp):] for l in labels if l.startswith(sp)), None)
 
     def lane_of(labels):
-        return next((m.group(1) for l in labels if (m := lane_re.match(l))), None)
+        return queue_of(labels, queue_re)
 
     problems = []
     issue_map = {i["number"]: i for i in issues}
@@ -494,7 +512,7 @@ def build_queue(stories, issues, prs, adrs, active_lanes=None, cfg=None):
             elif any(x != "todo" for x in states):
                 p["status"] = "in-progress"
 
-    # Lane inheritance: the most common lane of the epic's labelled stories, then the epic issue's own lane.
+    # Queue inheritance: the most common queue of the epic's labelled stories, then the epic issue's own queue.
     epic_members = {}
     for n in nodes.values():
         if n["epic"] is not None:
@@ -690,7 +708,7 @@ def build_queue(stories, issues, prs, adrs, active_lanes=None, cfg=None):
 
     cycles = find_cycles({n["id"]: n["dependsOn"] for n in nodes.values()})
 
-    # Lanes and queues.
+    # Queues (the `lane` and `lanes` fields).
     lanes = sorted({n["lane"] for n in nodes.values() if n["lane"]})
     active = [l.zfill(2) for l in (active_lanes or lanes)]
     ready = sorted((n for n in nodes.values() if n["ready"]), key=score_key)
@@ -775,26 +793,26 @@ def render_report(r, queue_length=10, blocker_count=15):
     out.append(f"- Stories: {len(all_)} · done {count(lambda n: n['status'] == 'done')} · in progress "
                f"{count(lambda n: n['status'] == 'in-progress')} · ready {count(lambda n: n['ready'])} · blocked "
                f"{count(lambda n: n['status'] == 'todo' and not n['ready'])}")
-    out.append(f"- Lanes: {', '.join(r['lanes']) or 'none'} · active {', '.join(r['activeLanes']) or 'none'} · "
+    out.append(f"- Queues: {', '.join(r['lanes']) or 'none'} · active {', '.join(r['activeLanes']) or 'none'} · "
                f"unassigned stories {count(lambda n: not n['lane'] and n['status'] != 'done')}")
     out.append(f"- Merged but open: {len(r['mergedButOpen'])} · unparsed dependencies: {len(r['unparsed'])} · "
                f"cycles: {len(r['cycles'])} · parse problems: {len(r['problems'])}")
 
-    out += ["", "## Next per lane", ""]
+    out += ["", "## Next per queue", ""]
     for a in r["assignments"]:
         n = r["nodes"][a["id"]] if a["id"] else None
         frm = ""
         if a["borrowed"]:
-            frm = f" _(borrowed from {'lane ' + a['fromLane'] if a.get('fromLane') else 'unassigned'})_"
+            frm = f" _(borrowed from {'queue ' + a['fromLane'] if a.get('fromLane') else 'unassigned'})_"
         busy = count(lambda x: x["lane"] == a["lane"] and x["status"] == "in-progress")
-        out.append(f"- **lane {a['lane']}** ({busy} in progress): {_item_line(n) + frm if n else '_nothing ready_'}")
+        out.append(f"- **queue {a['lane']}** ({busy} in progress): {_item_line(n) + frm if n else '_nothing ready_'}")
     for b in r["pausedBlockers"]:
-        out.append(f"- ⚠ lane {b['lane']} is paused but owns {b['id']}, which blocks {b['weight']}"
+        out.append(f"- ⚠ queue {b['lane']} is paused but holds {b['id']}, which blocks {b['weight']}"
                    f"{' (ready)' if b['ready'] else ''}")
 
-    out += ["", f"## Lane queues (top {queue_length})"]
+    out += ["", f"## Queues (top {queue_length})"]
     for lane, ids in r["queues"].items():
-        out += ["", f"### Lane {lane} — {len(ids)} ready", ""]
+        out += ["", f"### Queue {lane} — {len(ids)} ready", ""]
         if not ids:
             out.append("_nothing ready_")
         for i, id_ in enumerate(ids[:queue_length]):
@@ -805,7 +823,7 @@ def render_report(r, queue_length=10, blocker_count=15):
         n = r["nodes"][id_]
         state = ("ready" if n["ready"] else "in progress" if n["status"] == "in-progress"
                  else f"blocked on {', '.join(u['dep'] for u in n['unmet'])}")
-        out.append(f"{i + 1}. {_item_line(n)} · lane {n['lane'] or '—'} · {state}")
+        out.append(f"{i + 1}. {_item_line(n)} · queue {n['lane'] or '—'} · {state}")
 
     if r.get("milestones"):
         out += ["", "## Milestones (earliest first; blockers of an earlier milestone rank with it)", "",

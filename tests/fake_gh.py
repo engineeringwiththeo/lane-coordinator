@@ -125,6 +125,13 @@ class FakeGitHub:
     def create_label(self, name, color, description=""):
         self._labels.add(name)
 
+    def rename_label(self, name, new_name):
+        assert new_name not in self._labels, "already_exists"
+        self._labels.remove(name)
+        self._labels.add(new_name)
+        for i in self._issues.values():
+            i["labels"] = [new_name if l == name else l for l in i["labels"]]
+
     def milestones(self):
         return dict(self._milestones)
 

@@ -25,7 +25,7 @@ Goal: Members can sign up.
 Exit: Sign-up works in staging.
 
 ### auth — Accounts and sign-in
-Lane: 1
+Queue: 1
 Depends on: ADR-0001
 Email sign-up and sessions.
 
@@ -34,7 +34,7 @@ Due: 2027-03-15
 Goal: Members can pay.
 
 ### billing — Payments
-Lane: 02
+Queue: 02
 """
 
 
@@ -89,11 +89,25 @@ class Sync(unittest.TestCase):
         self.assertEqual(ms["M1 — Foundation"]["due_on"], "2027-01-31")
         self.assertEqual(ms["M1 — Foundation"]["description"], "Members can sign up.\n\nExit criteria: Sign-up works in staging.")
         self.assertEqual(gh.issue(old)["milestone"], "M2 — Billing")
-        self.assertIn("lane:02", gh.issue(old)["labels"])
+        self.assertIn("queue:02", gh.issue(old)["labels"])
         auth = gh.issues(state="all", labels=["type:epic", "epic:auth"])[0]
-        self.assertEqual((auth["milestone"], "lane:01" in auth["labels"]), ("M1 — Foundation", True))
+        self.assertEqual((auth["milestone"], "queue:01" in auth["labels"]), ("M1 — Foundation", True))
         self.assertIn("Depends on: ADR-0001", auth["body"])
         self.assertEqual(rmod.plan_sync(gh, self.T, rm)["actions"], [])  # idempotent
+
+    def test_old_lane_lines_and_labels_become_queues(self):
+        old_file = ROADMAP.replace("Queue:", "Lane:")
+        self.assertEqual(rmod.parse(old_file), rmod.parse(ROADMAP))
+        gh = FakeGitHub()
+        rm, _ = rmod.parse(old_file)
+        rmod.apply_sync(gh, self.T, rmod.plan_sync(gh, self.T, rm))
+        n = gh.issues(state="all", labels=["epic:auth"])[0]["number"]
+        gh.remove_label(n, "queue:01"); gh.add_labels(n, ["lane:01"])
+        p = rmod.plan_sync(gh, self.T, rm)
+        self.assertEqual(p["actions"], [{"do": "set_queue", "issue": n, "key": "auth", "lane": "01",
+                                         "remove": ["lane:01"]}])
+        rmod.apply_sync(gh, self.T, p)
+        self.assertEqual([l for l in gh.issue(n)["labels"] if l.endswith(":01")], ["queue:01"])
 
     def test_closes_shipped_milestone(self):
         gh = FakeGitHub()

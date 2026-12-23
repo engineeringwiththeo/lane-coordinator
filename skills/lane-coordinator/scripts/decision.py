@@ -13,7 +13,7 @@ Usage: python3 -I decision.py [--repo PATH] [--session NN] <command> ...
                                           under-review, approved, rejected, implemented, validated, superseded (--by)
   list [--category CAT] [--status S] [--json]
   index                                   regenerate the registry README (also done after new and status)
-  pending [--lanes ..] [--data SNAP]      undecided records (proposed, under review) ranked by the work they block
+  pending [--queues ..] [--data SNAP]      undecided records (proposed, under review) ranked by the work they block
   review [--today YYYY-MM-DD] [--data SNAP]
                                           lifecycle upkeep: approved records whose dependent tickets are all done
                                           (→ implemented), implemented records due for validation, review dates
@@ -459,7 +459,7 @@ def main(argv=None):
     s.add_argument("--note"); s.add_argument("--by"); s.add_argument("--force", action="store_true")
     s = sub.add_parser("list"); s.add_argument("--category"); s.add_argument("--status"); s.add_argument("--json", action="store_true")
     sub.add_parser("index")
-    s = sub.add_parser("pending"); s.add_argument("--lanes"); s.add_argument("--data")
+    s = sub.add_parser("pending"); s.add_argument("--queues", "--lanes", dest="queues"); s.add_argument("--data")
     s = sub.add_parser("review"); s.add_argument("--today"); s.add_argument("--data")
     s = sub.add_parser("for-ticket"); s.add_argument("issue", type=int)
     s = sub.add_parser("check"); s.add_argument("--pr", type=int, required=True); s.add_argument("--coordinator", action="store_true")
