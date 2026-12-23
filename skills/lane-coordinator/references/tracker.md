@@ -65,7 +65,7 @@ Session numbers come from a folder name or `LANE_SESSION`, and a session with ne
 - `coordinator --leave` gives up this machine's role. Only the session that leads the machine can run it. It doesn't stop lanes, so finish or release them first.
 - **Refused anywhere else:** the coordinator-only states, `relabel --apply`, any claim or ticket move as session 00, `decision.py status`, `adr.py status`, `release.py promote|staging|prod` and `roadmap.py sync --apply`. `--force` doesn't get around it.
 - **Nothing recorded yet:** the same commands are refused everywhere, so an update from before 0.10 needs one `coordinator --take`.
-- **Moving the coordinator,** once the owner agrees: `--leave` on the old machine, then `--take` on the new one. Between the two, nobody can do coordinator work. If the old machine can't be reached, `--take --force` on the new one; the old one is refused from then on. A sub-coordinator that takes the role stops being listed as one, and the old coordinator can `--join`.
+- **Moving the coordinator,** once the owner agrees: `--leave` on the old machine, then `--take` on the new one. Between the two, nobody can do coordinator work, and `claim` and `next` are refused for every session. Lanes already running save their work in a PR and wait. If the old machine can't be reached, `--take --force` on the new one; the old one is refused from then on. A sub-coordinator that takes the role stops being listed as one, and the old coordinator can `--join`.
 
 This stops mistakes, not a determined session: anyone who can edit the repo's labels can change the record, and `gh pr merge` run directly isn't covered. Branch protection on GitHub is the way to enforce that.
 

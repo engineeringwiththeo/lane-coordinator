@@ -33,6 +33,7 @@ Find STATE with `python3 -I ${CLAUDE_SKILL_DIR}/scripts/state_dir.py`. If it pri
   - **Upgrade** a sub-coordinator: `--leave` on the coordinator's machine, then `--take` on the other, in a session numbered 00. If the old machine is lost or asleep, `--take --force`.
   - **Downgrade** the coordinator: `--leave`, then `--join` with its new number.
   - **Leave:** finish or release the machine's lanes, then `--leave`.
+  - **Between coordinators,** running lanes follow step 8 of the worker protocol: save to a PR, keep the claim, wait.
 - **Set `LANE_SESSION` to a number from that block in the sub-coordinator's session.** Without it, a session in a folder that isn't named `<project>-NN` counts as 00, and claiming or moving tickets is refused.
 - **`gh pr merge` isn't one of these scripts,** so nothing here blocks it. Always run `TR coordinator --check` first, and stop if it fails.
 - **Hand out its tickets by number** (`TR claim N`).
@@ -94,7 +95,11 @@ todo → in-progress → testing → merging ──(coordinator)──→ merged
 5. **Blocked:** `TR status N blocked --note "waits on #M"`. Then tell the coordinator.
 6. **PR ready:** `TR status N merging --pr P`, then report `#P ready (head <sha>)`. **Never merge.**
 7. **After the coordinator sets merged:** `TR cleanup` deletes the merged branch and resets this worktree to `origin/<integration_branch>`. Add `--remove` for a per-ticket worktree. It refuses on uncommitted work or an unmerged branch. Then `TR next`.
-8. **Helpers:** use helper sub-agents on the `helper` model for search, test runs and log reading.
+8. **No coordinator** (`TR coordinator` shows none, or the owner says it's unreachable): keep your work safe, then wait.
+   - Push your branch and open its PR, as a draft if it isn't finished. A finished one still goes to `merging`.
+   - Keep your claim, and comment on the ticket with where you are at least every `stale_hours`, so the claim doesn't look stale.
+   - Don't start another ticket or merge anything. Carry on when the owner has chosen a coordinator; it reads the claims and open PRs first.
+9. **Helpers:** use helper sub-agents on the `helper` model for search, test runs and log reading.
 
 ## The coordinator loop
 

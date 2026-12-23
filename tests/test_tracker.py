@@ -397,6 +397,14 @@ class CoordinatorMachine(unittest.TestCase):
         self.assertEqual(self.roles("bbb"), ("aaa", [], None))
         self.refused("bbb", "no role", "coordinator", "--leave")
 
+    def test_no_new_work_without_a_coordinator_but_running_lanes_can_save(self):
+        os.environ["LANE_SESSION"] = "03"  # already holds #1, which is in merging
+        for argv in (("claim", "2"), ("claim", "2", "--force"), ("next",)):
+            self.refused("bbb", "no new work starts", *argv)
+        self.run_on("bbb", "status", "1", "in-progress", "--note", "saved in draft PR #9")
+        self.run_on("bbb", "status", "1", "merging", "--pr", "9")
+        self.assertIn("acme-03", self.gh.issue(1)["labels"])
+
     def test_swap_the_two_roles(self):
         self.run_on("aaa", "coordinator", "--take")
         os.environ["LANE_SESSION"] = "20"

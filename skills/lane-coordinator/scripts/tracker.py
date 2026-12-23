@@ -625,6 +625,11 @@ def main(argv=None):
     elif writes and session == t["coordinator_session"]:
         require_coordinator(gh, t, session, f"moves tickets as session {session}")
 
+    elif a.cmd == "claim" or (a.cmd == "next" and not a.dry_run):
+        if coordinator_machine(gh, t) is None:
+            raise Fail("there's no coordinator, so no new work starts. Keep your current ticket's work safe in a PR and "
+                       "wait until the owner chooses a coordinator (tracker.py coordinator shows who has the role)")
+
     if a.cmd == "coordinator":
         if a.take:
             if session != t["coordinator_session"]:
