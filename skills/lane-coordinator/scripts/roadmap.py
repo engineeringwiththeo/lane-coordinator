@@ -324,6 +324,7 @@ def render_status(s):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--repo")
+    ap.add_argument("--session")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("init")
     sub.add_parser("check")
@@ -360,6 +361,8 @@ def main(argv=None):
     from ghapi import GitHub, detect_repo
     gh = GitHub(t["repo"] or detect_repo(root), cwd=root)
     if a.cmd == "sync":
+        if a.apply:
+            tr.require_coordinator(gh, t, a.session or tr.infer_session(t, a.repo), "changes the roadmap on GitHub")
         p = plan_sync(gh, t, rm)
         if a.apply:
             p["applied"] = apply_sync(gh, t, p)

@@ -484,9 +484,7 @@ def main(argv=None):
         out(new(root, cfg, a.category, a.title, a.owner, a.issue, a.review_date, a.supersedes, a.relates))
     elif a.cmd == "status":
         t = tr.tracker_cfg(cfg, root)
-        session = (a.session or tr.infer_session(t, a.repo)).zfill(2)
-        if session != t["coordinator_session"] and not a.force:
-            raise Fail(f"only the coordinator (session {t['coordinator_session']}) records decisions; you are {session}")
+        tr.require_coordinator(github, t, a.session or tr.infer_session(t, a.repo), "records decisions")
         out(set_status(root, cfg, a.id, a.state, a.by, a.note, force=a.force))
     elif a.cmd == "list":
         rows = [x for x in scan(root, cfg) if (not a.category or x["category"] == a.category.upper())

@@ -282,9 +282,7 @@ def main(argv=None):
         out(new(d, a.title, a.issue, a.supersedes, a.relates, a.owner))
     elif a.cmd == "status":
         t = tr.tracker_cfg(cfg, root)
-        session = (a.session or tr.infer_session(t, a.repo)).zfill(2)
-        if session != t["coordinator_session"] and not a.force:
-            raise Fail(f"only the coordinator (session {t['coordinator_session']}) decides ADRs; you are {session}")
+        tr.require_coordinator(github, t, a.session or tr.infer_session(t, a.repo), "decides ADRs")
         out(set_status(d, a.num, a.state, a.by, a.note))
     elif a.cmd == "list":
         rows = [x for x in scan(d) if not a.status or x["status"] == a.status]

@@ -173,7 +173,7 @@ class WithWork(Repo):
         env = os.environ.get("LANE_SESSION")
         os.environ["LANE_SESSION"] = "03"
         try:
-            with self.assertRaisesRegex(dec.Fail, "only the coordinator"):
+            with self.assertRaisesRegex(tr.Fail, "only the coordinator"):
                 dec.main(["--repo", self.root, "status", "BDR-001", "approved"])
         finally:
             if env is None:

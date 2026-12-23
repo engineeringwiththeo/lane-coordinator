@@ -1,11 +1,17 @@
 """Tracker tests against an in-memory GitHub. Run: python3 -I -m unittest discover -s tests"""
-import os, subprocess, sys, tempfile, unittest
+import contextlib, io, os, subprocess, sys, tempfile, unittest
 from datetime import datetime, timezone
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "skills", "lane-coordinator", "scripts"))
 sys.path.insert(0, HERE)
+import adr  # noqa: E402
+import common  # noqa: E402
 import dag  # noqa: E402
+import decision  # noqa: E402
+import release  # noqa: E402
+import roadmap  # noqa: E402
 import tracker as tr  # noqa: E402
 from fake_gh import FakeGitHub  # noqa: E402
 
@@ -288,6 +294,91 @@ class Cleanup(unittest.TestCase):
         self.assertFalse(os.path.exists(self.wt))
         with self.assertRaisesRegex(tr.Fail, "main checkout"):
             tr.cleanup(self.main, "integration", remove=True, merged_check=lambda b, c: True)
+
+
+class CoordinatorMachine(unittest.TestCase):
+    """Coordinator work runs only on the recorded machine, whatever session number is claimed."""
+    T = tr.tracker_cfg({"tracker": {"project": "acme", "repo": "o/acme"}}, "/x/acme")
+
+    def setUp(self):
+        self.gh = FakeGitHub()
+        self.gh.seed(1, "a", ["status:merging", "acme-03"])
+        self.gh.seed(2, "b", ["status:todo", "lane:01"])
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        cfg = {"integration_branch": "integration", "tracker": {"project": "acme", "repo": "o/acme"}}
+        os.makedirs(os.path.join(self.tmp.name, "docs"))
+        with open(os.path.join(self.tmp.name, "docs", "roadmap.md"), "w") as fh:
+            fh.write("## M1\n### auth — Accounts\n")
+        for target, value in [(m + ".load_json", lambda *a, **k: cfg) for m in
+                              ("tracker", "release", "roadmap", "decision", "adr")] + \
+                             [("tracker.GitHub", lambda *a, **k: self.gh), ("release.GitHub", lambda *a, **k: self.gh),
+                              ("ghapi.GitHub", lambda *a, **k: self.gh)]:
+            p = mock.patch(target, value); p.start(); self.addCleanup(p.stop)
+        env = mock.patch.dict(os.environ); env.start(); self.addCleanup(env.stop)
+        os.environ.pop("LANE_SESSION", None)
+
+    def run_on(self, machine, *argv, mod=tr):
+        out = io.StringIO()
+        with mock.patch("tracker.machine_id", lambda: machine), contextlib.redirect_stdout(out):
+            mod.main(["--repo", self.tmp.name, *argv])
+        return out.getvalue()
+
+    def refused(self, machine, why, *argv, mod=tr):
+        before = (self.gh.issues(state="all"), self.gh.labels(), dict(self.gh.descriptions))
+        with self.assertRaisesRegex(tr.Fail, why):
+            self.run_on(machine, *argv, mod=mod)
+        self.assertEqual((self.gh.issues(state="all"), self.gh.labels(), self.gh.descriptions), before)
+
+    COMMANDS = [(tr, ("status", "1", "merged")), (tr, ("status", "1", "cancelled", "--force")),
+                (tr, ("--session", "00", "status", "1", "merged")), (tr, ("claim", "2")), (tr, ("next",)),
+                (tr, ("release", "1")), (tr, ("deployed", "--issues", "1")), (tr, ("relabel", "--apply")),
+                (tr, ("coordinator", "--check")), (release, ("promote",)), (release, ("staging", "--pr", "5")),
+                (release, ("prod",)), (roadmap, ("sync", "--apply")), (decision, ("status", "ADR-001", "approved")),
+                (decision, ("status", "ADR-001", "approved", "--force")),
+                (adr, ("status", "1", "accepted")), (adr, ("status", "1", "accepted", "--force"))]
+
+    def test_refused_until_recorded_and_then_on_every_other_machine(self):
+        for mod, argv in self.COMMANDS:
+            with self.subTest(argv=argv):
+                self.refused("aaa", "no machine is recorded", *argv, mod=mod)
+        self.run_on("aaa", "coordinator", "--take")
+        for mod, argv in self.COMMANDS:
+            with self.subTest(argv=argv):
+                self.refused("bbb", r"coordinator's machine \(aaa\)", *argv, mod=mod)
+
+    def test_worker_sessions_are_refused_even_with_force(self):
+        self.run_on("aaa", "coordinator", "--take")
+        os.environ["LANE_SESSION"] = "03"
+        for argv in (("status", "1", "merged", "--force"), ("relabel", "--apply"), ("coordinator", "--check")):
+            self.refused("aaa", "only the coordinator", *argv)
+        self.refused("aaa", "not the coordinator", "coordinator", "--take", "--force")
+        for mod, argv in ((release, ("prod",)), (roadmap, ("sync", "--apply")),
+                          (decision, ("status", "ADR-001", "approved", "--force")),
+                          (adr, ("status", "1", "accepted", "--force"))):
+            self.refused("aaa", "you are 03", *argv, mod=mod)
+
+    def test_coordinator_and_numbered_sessions_carry_on(self):
+        self.run_on("aaa", "coordinator", "--take")
+        self.run_on("aaa", "coordinator", "--check")
+        self.run_on("aaa", "status", "1", "merged")
+        self.assertIn("status:merged", self.gh.issue(1)["labels"])
+        os.environ["LANE_SESSION"] = "21"  # a worker on the second machine
+        self.run_on("bbb", "claim", "2")
+        self.assertIn("acme-21", self.gh.issue(2)["labels"])
+        self.assertIn('"this_machine": "bbb"', self.run_on("bbb", "coordinator"))
+
+    def test_moving_the_coordinator_takes_force(self):
+        self.run_on("aaa", "coordinator", "--take")
+        self.run_on("aaa", "coordinator", "--take")  # again: no change
+        self.refused("bbb", "ask the owner", "coordinator", "--take")
+        self.run_on("bbb", "coordinator", "--take", "--force")
+        self.run_on("bbb", "coordinator", "--check")
+        self.refused("aaa", r"\(bbb\)", "coordinator", "--check")
+
+    def test_machine_id_is_stable_and_short(self):
+        self.assertRegex(common.machine_id(), r"^[0-9a-f]{10}$")
+        self.assertEqual(common.machine_id(), common.machine_id())
 
 
 class Relabel(unittest.TestCase):

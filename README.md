@@ -27,7 +27,7 @@ Plugins installed at user scope are shared by the terminal CLI, the Claude Deskt
 
 Update with `claude plugin update lane-coordinator@engineeringwiththeo`, or from the same plugin screens.
 
-**Updating from before 0.10:** `lane:NN` labels are now `queue:NN`. The old ones still work; see [Changing `lane:NN` to `queue:NN`](skills/lane-coordinator/references/tracker.md#changing-lanenn-to-queuenn) before you rename them.
+**Updating from before 0.10:** `lane:NN` labels are now `queue:NN`. The old ones still work; see [Changing `lane:NN` to `queue:NN`](skills/lane-coordinator/references/tracker.md#changing-lanenn-to-queuenn) before you rename them. Also run `tracker.py coordinator --take` once on the machine your coordinator runs on: merging, releasing and closing are refused until you do, and on every other machine after that.
 
 The terminal `claude` command doesn't come with Claude Desktop or the VS Code extension. To get it, use one of:
 
@@ -48,6 +48,7 @@ The skill loads by itself when you talk about lanes, tickets, the roadmap, ADRs 
 Claude then:
 - runs `init.sh` to create the per-project state;
 - fills in `config.json` with you: the integration branch, the tracker's project name and milestone mode, and the release settings;
+- runs `tracker.py coordinator --take` to record this machine as the coordinator's, so no other machine can merge or release;
 - runs `tracker.py setup` to create the labels and `decision.py init` to create the decision registry;
 - writes `docs/roadmap.md` with you, then runs `roadmap.py sync --apply`;
 - breaks the first milestone's epics into stories.
@@ -88,7 +89,7 @@ All scripts are in `skills/lane-coordinator/scripts/` and use only the Python 3 
 | Script | Use |
 |---|---|
 | `roadmap.py <init\|check\|sync [--apply]\|status>` | The plan: sync milestones and epics to GitHub, and the per-milestone status and forecast. See [references/roadmap.md](skills/lane-coordinator/references/roadmap.md). |
-| `tracker.py <setup\|epic\|story\|task\|claim\|next\|status\|release\|mine\|board\|relabel\|deployed\|cleanup>` | Create and move tickets, claim work, see the board. See [references/tracker.md](skills/lane-coordinator/references/tracker.md). |
+| `tracker.py <setup\|epic\|story\|task\|claim\|next\|status\|release\|mine\|board\|coordinator\|relabel\|deployed\|cleanup>` | Create and move tickets, claim work, see the board. See [references/tracker.md](skills/lane-coordinator/references/tracker.md). |
 | `decision.py <init\|new\|status\|list\|index\|pending\|review\|for-ticket\|check --pr N>` | The decision registry: draft and record BDR/PDR/ADR/ODR decisions, rank what's blocking work, lifecycle upkeep, briefs and the review gate. See [references/decisions.md](skills/lane-coordinator/references/decisions.md). |
 | `adr.py …` | Legacy `docs/adr/NNNN-slug.md` folders. See [references/adr.md](skills/lane-coordinator/references/adr.md). |
 | `release.py <plan\|promote\|staging --pr N\|prod\|status>` | Feature releases: promotion PR, rc tag for staging, final tag for production. See [references/release.md](skills/lane-coordinator/references/release.md). |

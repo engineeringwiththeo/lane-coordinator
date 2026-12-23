@@ -16,6 +16,8 @@ Usage: python3 -I tracker.py [--repo PATH] [--session NN] <command> ...
   release N [--note TEXT]                           give a claim back (status → todo)
   mine                                              this session's claimed tickets
   board [--milestone M] [--epic SLUG] [--json OUT]  status counts per milestone and epic, claims, stale and odd tickets
+  coordinator [--take [--force]] [--check]          which machine is the coordinator's; --take records this one,
+                                                    --check fails unless this session may merge
   relabel [--apply]                                 rename lane:NN labels to queue:NN; a dry run unless --apply
   deployed (--from-pr N | --issues 1,2)             move merged tickets to deployed (e.g. after a promotion PR)
 
@@ -26,7 +28,8 @@ Workflow: todo → in-progress → testing → merging → merged → staging �
 cancelled. staging = on a release candidate in staging; deployed = in production (release.py moves both).
 Sessions move their own tickets up to merging (ready for review). Only the coordinator session
 (tracker.coordinator_session, default 00) sets merged, staging, deployed, done and cancelled; done closes the issue.
-A session holds one active ticket at a time.
+A session holds one active ticket at a time. Coordinator work is also refused on any machine but the one recorded
+with `coordinator --take`, and --force doesn't get around either check.
 The session is --session, else $LANE_SESSION, else the worktree folder's "-NN" suffix (acme-03 → 03), else 00.
 """
 import argparse, json, os, re, subprocess, sys, uuid
@@ -34,7 +37,7 @@ from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import dag
-from common import load_json, repo_root, state_dir
+from common import load_json, machine_id, repo_root, state_dir
 from ghapi import GitHub, GhError, detect_repo
 
 STATUSES = ["todo", "in-progress", "testing", "blocked", "merging", "merged", "staging", "deployed", "done",
@@ -112,6 +115,45 @@ def holders(t, issue):
     return [l for l in issue["labels"] if rx.match(l)]
 
 
+# ─── the coordinator's machine ───────────────────────────────────────────────────────────────────
+
+MACHINE = re.compile(r"^Coordinator machine: (\w+)$")
+
+
+def coordinator_machine(gh, t):
+    """The machine recorded as the coordinator's, or None. It's kept on GitHub, in the description of the
+    coordinator's session label, so every machine reads the same answer."""
+    m = MACHINE.match(gh.label_description(session_label(t, t["coordinator_session"])) or "")
+    return m.group(1) if m else None
+
+
+def take_coordinator(gh, t, force=False):
+    label, here, held = session_label(t, t["coordinator_session"]), machine_id(), coordinator_machine(gh, t)
+    if held and held != here and not force:
+        raise Fail(f"machine {held} is the coordinator's; this is {here}. To move the coordinator here, ask the owner, "
+                   "then add --force")
+    if held != here:
+        ensure_labels(gh, [label])
+        gh.describe_label(label, f"Coordinator machine: {here}")
+    return {"coordinator_machine": here, "was": held}
+
+
+def require_coordinator(gh, t, session, what):
+    """Refuse unless this is the coordinator's session on the coordinator's machine. A session with no number counts
+    as 00, so the number alone can't tell a sub-coordinator from the coordinator. `gh` may be a function."""
+    c = t["coordinator_session"]
+    if str(session).zfill(2) != c:
+        raise Fail(f"only the coordinator (session {c}) {what}; you are {str(session).zfill(2)}")
+    held, here = coordinator_machine(gh() if callable(gh) else gh, t), machine_id()
+    if held is None:
+        raise Fail(f"no machine is recorded as the coordinator's, so nobody {what} yet. If the coordinator runs on this "
+                   "machine, run: tracker.py coordinator --take. If this is a worker or sub-coordinator session, set "
+                   "LANE_SESSION to its own number instead")
+    if held != here:
+        raise Fail(f"only the coordinator's machine ({held}) {what}; this is {here}. A worker or sub-coordinator session "
+                   "must set LANE_SESSION to its own number")
+
+
 # ─── claims ──────────────────────────────────────────────────────────────────────────────────────
 
 MARK = re.compile(r"<!-- lane:(claim|release|reset) ?([^ >]*)? ?[^>]*-->")
@@ -174,8 +216,7 @@ def set_status(gh, t, n, new, session=None, note=None, pr=None, force=False):
                    "--force to override)")
     if new == "blocked" and not note:
         raise Fail("blocked needs --note saying what it waits on")
-    if new in COORDINATOR_ONLY and session is not None and str(session).zfill(2) != t["coordinator_session"] \
-            and not force:
+    if new in COORDINATOR_ONLY and session is not None and str(session).zfill(2) != t["coordinator_session"]:
         raise Fail(f"only the coordinator (session {t['coordinator_session']}) sets {new}; "
                    "report the PR as ready and let it review")
     me = session_label(t, session) if session is not None else None
@@ -502,6 +543,8 @@ def main(argv=None):
     s = sub.add_parser("release"); s.add_argument("issue", type=int); s.add_argument("--note")
     sub.add_parser("mine")
     s = sub.add_parser("board"); s.add_argument("--milestone"); s.add_argument("--epic"); s.add_argument("--json")
+    s = sub.add_parser("coordinator"); s.add_argument("--take", action="store_true")
+    s.add_argument("--force", action="store_true"); s.add_argument("--check", action="store_true")
     s = sub.add_parser("relabel"); s.add_argument("--apply", action="store_true")
     s = sub.add_parser("deployed"); s.add_argument("--from-pr", type=int); s.add_argument("--issues")
     s = sub.add_parser("cleanup"); s.add_argument("--worktree"); s.add_argument("--remove", action="store_true")
@@ -519,7 +562,24 @@ def main(argv=None):
     gh = GitHub(t["repo"] or detect_repo(a.repo or root), cwd=a.repo or root)
     out = lambda x: print(json.dumps(x, indent=2, ensure_ascii=False))
 
-    if a.cmd == "setup":
+    # Acting as the coordinator (also what a session with no number counts as) takes the coordinator's machine.
+    writes = a.cmd in ("claim", "status", "release", "deployed") or (a.cmd == "next" and not a.dry_run)
+    if a.cmd == "relabel" and a.apply:
+        require_coordinator(gh, t, session, "relabels the repo")
+    elif writes and session == t["coordinator_session"]:
+        require_coordinator(gh, t, session, f"moves tickets as session {session}")
+
+    if a.cmd == "coordinator":
+        if a.take:
+            if session != t["coordinator_session"]:
+                raise Fail(f"this is session {session}, not the coordinator")
+            out(take_coordinator(gh, t, a.force))
+        elif a.check:
+            require_coordinator(gh, t, session, "merges")
+            out({"ok": True, "session": session})
+        else:
+            out({"coordinator_machine": coordinator_machine(gh, t), "this_machine": machine_id(), "session": session})
+    elif a.cmd == "setup":
         want = [t["status_prefix"] + s for s in STATUSES] + list(TYPES) + \
                [session_label(t, n) for n in range(0, (a.sessions or t["sessions"]) + 1)]
         have = gh.labels()
@@ -559,8 +619,6 @@ def main(argv=None):
             with open(a.json, "w") as fh:
                 json.dump(b, fh, indent=2)
     elif a.cmd == "relabel":
-        if a.apply and session != t["coordinator_session"]:
-            raise Fail(f"only the coordinator (session {t['coordinator_session']}) relabels the repo")
         plan = plan_relabel(gh)
         if a.apply:
             apply_relabel(gh, plan)

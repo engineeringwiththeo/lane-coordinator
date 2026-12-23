@@ -48,12 +48,24 @@ The body of each story or task carries `Parent: #N` and `Depends on: …` lines.
 | done | coordinator, after review | released | closed |
 | cancelled | coordinator | released | closed as not planned |
 
-Allowed moves are defined in `TRANSITIONS` in `tracker.py`. A move outside them is refused unless you pass `--force`. An issue with no status label counts as todo while it is open, and done once it is closed.
+Allowed moves are defined in `TRANSITIONS` in `tracker.py`. A move outside them is refused unless you pass `--force`, which doesn't lift the coordinator-only rule. An issue with no status label counts as todo while it is open, and done once it is closed.
 
 How the DAG reads these states:
 - merged, staging, deployed, done and cancelled count as **done**;
 - in-progress, testing and merging, or any claim, count as **in progress**;
 - blocked means **not ready**.
+
+## Only the coordinator's machine
+
+Session numbers come from a folder name or `LANE_SESSION`, and a session with neither counts as 00. So the number alone can't stop a second machine's session from acting as the coordinator. The machine is checked too:
+
+- `coordinator --take` records this machine, as `Coordinator machine: <id>` in the description of the `<project>-00` label. The ID is a hash of the hardware's own ID, so it doesn't show the computer's name, and copying your home folder to a new Mac doesn't copy the role.
+- `coordinator` shows the recorded machine and this one. `coordinator --check` fails unless this session may merge.
+- **Refused anywhere else:** the coordinator-only states, `relabel --apply`, any claim or ticket move as session 00, `decision.py status`, `adr.py status`, `release.py promote|staging|prod` and `roadmap.py sync --apply`. `--force` doesn't get around it.
+- **Nothing recorded yet:** the same commands are refused everywhere, so an update from before 0.10 needs one `coordinator --take`.
+- **Moving the coordinator:** `coordinator --take --force` on the new machine, once the owner agrees. The old machine is refused from then on.
+
+This stops mistakes, not a determined session: anyone who can edit the repo's labels can change the record, and `gh pr merge` run directly isn't covered. Branch protection on GitHub is the way to enforce that.
 
 ## Claims are race-safe
 
@@ -66,7 +78,7 @@ How the DAG reads these states:
 
 Version 0.10 writes `queue:NN`. It reads both names, and `queue:NN` wins when a ticket has both, so nothing breaks before you change a repo over. Versions before 0.10 don't see `queue:NN`, so the order matters:
 
-1. Update the plugin on **every** machine that works on the repo, and restart its sessions. From then on, new tickets get `queue:NN`.
+1. Update the plugin on **every** machine that works on the repo, and restart its sessions. Run `tracker.py coordinator --take` on the coordinator's machine. From then on, new tickets get `queue:NN`.
 2. `tracker.py relabel` is a dry run. It lists every label and issue it would change.
 3. `tracker.py relabel --apply` does it (coordinator only). Where `queue:NN` doesn't exist yet, the label is renamed, which keeps it on every issue and PR and doesn't touch their update times. Where it does, issues move one at a time and the old label stays in the repo, unused.
 

@@ -27,7 +27,10 @@ Find STATE with `python3 -I ${CLAUDE_SKILL_DIR}/scripts/state_dir.py`. If it pri
 
 **Coordinators.** Exactly one session is the coordinator (00): it approves decisions, merges, releases and closes. A second machine can join with a **sub-coordinator**, a Claude session that starts and briefs lanes there and reports their PRs as ready. It never merges.
 - **Give each machine its own block of session numbers** (for example 01–19 and 20–39), so two sessions never share a claim tag.
-- **Set `LANE_SESSION` to a number from that block in the sub-coordinator's session.** Without it, a session in a folder that isn't named `<project>-NN` counts as 00, and the scripts would let it merge and close.
+- **Record the coordinator's machine once:** `TR coordinator --take`, run there. The scripts then refuse coordinator work (merged, staging, deployed, done, cancelled, decisions, releases, `RM sync --apply`, `TR relabel --apply`) on every other machine, and `--force` doesn't get around it. Until a machine is recorded, they refuse it everywhere.
+- **Never run `--take` in a sub-coordinator or worker session.** Moving the coordinator to another machine (`--take --force`) is the owner's decision.
+- **Set `LANE_SESSION` to a number from that block in the sub-coordinator's session.** Without it, a session in a folder that isn't named `<project>-NN` counts as 00, and claiming or moving tickets is refused.
+- **`gh pr merge` isn't one of these scripts,** so nothing here blocks it. Always run `TR coordinator --check` first, and stop if it fails.
 - **Hand out its tickets by number** (`TR claim N`).
 - **STATE is per machine.** The coordinator's ledger and routing table are the ones that count, so the sub-coordinator reports each lane's numbers for the coordinator to log.
 - **Load:** start only as many lanes as each machine can carry. Nothing here checks that yet.
@@ -52,7 +55,7 @@ The plugin repo's `docs/USER_GUIDE.md` walks through a demo project with the rea
    - **`tracker`:** project name, and whether milestones are GitHub milestones or labels. See `references/tracker.md`.
    - **`release`:** main branch, version bump, and optional deploy hooks for staging and production. See `references/release.md`.
    - the risky stacks this codebase has.
-3. Run `TR setup` to create the `status:*`, `type:*` and `<project>-NN` labels, and `DEC init` to create `docs/decisions` with its template and index.
+3. Run `TR coordinator --take` on the machine the coordinator runs on. Then run `TR setup` to create the `status:*`, `type:*` and `<project>-NN` labels, and `DEC init` to create `docs/decisions` with its template and index.
 4. **Write the roadmap with the owner:** run `RM init`, fill in the milestones and epics, then `RM sync` and `RM sync --apply`. Then break the first milestone's epics into stories with `TR story`. Then run `WQ` once and fix any parse problems it reports.
 5. Add a pointer to `MEMORY.md`: `- [Review patterns](review-patterns.md) — recurring PR defects; link from every worker brief`.
 
@@ -66,7 +69,7 @@ The plugin repo's `docs/USER_GUIDE.md` walks through a demo project with the rea
 
 Create them with `TR epic`, `TR story` and `TR task`. A child copies its parent's `epic:`, `feature:`, milestone, `queue:` and `area:` tags. A story that has tasks is a container: sessions claim its tasks, and the story counts as done when they all are.
 
-**Workflow** (one `status:*` label per issue; `TR status N <state>` checks each move, `--force` overrides):
+**Workflow** (one `status:*` label per issue; `TR status N <state>` checks each move; `--force` overrides that, but not the coordinator-only rule):
 
 ```
 todo → in-progress → testing → merging ──(coordinator)──→ merged → staging → deployed → done (issue closed)
@@ -122,14 +125,14 @@ todo → in-progress → testing → merging ──(coordinator)──→ merged
 
 **5. Review and merge yourself.** A CI-watcher agent (`ci_watcher` model) watches CI and reports `#N ready (head <sha>)`. It never merges. You review that head. First run `DEC check --pr P` (add `--coordinator` for your own decision PRs). It fails when the PR relies on a missing or unapproved decision, or changes a record's status. Then check the diff against the Decision section of each record it follows:
 - **Defect:** send it back with `TR status N in-progress --note "…"` (or `testing`), and count a review round.
-- **Clean:** merge it (`gh pr merge`), then `TR --session 00 status N merged --pr P`. That releases the session's claim. The session then runs `TR cleanup`.
+- **Clean:** merge it (`TR coordinator --check && gh pr merge P`), then `TR --session 00 status N merged --pr P`. That releases the session's claim. The session then runs `TR cleanup`.
 
 Sub-agent merges get flagged as "Merge Without Review". Known pins and infra flakes don't count as review rounds.
 
 **6. Release** (periodically, at the owner's cadence; see `references/release.md`):
 1. **Plan:** `REL plan` shows the next version and the merged tickets.
 2. **Promote:** `REL promote` opens the "Release vX.Y.Z" PR from integration to main.
-3. **Merge:** review it and merge with a **merge commit** (`gh pr merge N --merge`, never squash).
+3. **Merge:** review it and merge with a **merge commit** (`TR coordinator --check && gh pr merge N --merge`, never squash).
 4. **Staging:** `REL staging --pr N` tags `vX.Y.Z-rc.K`, publishes a prerelease and moves its tickets to staging.
 5. **Verify staging.** On failure, fix forward and promote again, which gives the next rc.
 6. **Production:** `REL prod` tags that same commit `vX.Y.Z` and moves the tickets to deployed.

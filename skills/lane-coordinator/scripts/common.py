@@ -1,5 +1,5 @@
 """Shared helpers: locate the per-project state dir and load its files."""
-import json, os, re, subprocess
+import hashlib, json, os, re, subprocess, uuid
 
 TIERS = ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"]  # cheapest first
 
@@ -24,6 +24,23 @@ def project_dir(path=None):
 
 def state_dir(path=None):
     return os.path.join(project_dir(path), "metrics")
+
+
+def machine_id():
+    """A short ID for this computer. It's a hash of the hardware's own ID, so it needs no setup, doesn't reveal the
+    computer's name, and isn't carried along when a home folder is copied to a new machine."""
+    raw = None
+    try:
+        out = subprocess.run(["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"], capture_output=True, text=True).stdout
+        m = re.search(r'"IOPlatformUUID" = "([^"]+)"', out)
+        raw = m.group(1) if m else None
+    except FileNotFoundError:  # not a Mac
+        try:
+            with open("/etc/machine-id") as fh:
+                raw = fh.read().strip()
+        except OSError:
+            pass
+    return hashlib.sha256(f"lane-coordinator:{raw or uuid.getnode()}".encode()).hexdigest()[:10]
 
 
 def load_json(path, default=None):

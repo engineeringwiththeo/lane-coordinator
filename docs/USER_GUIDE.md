@@ -6,7 +6,7 @@ This guide follows a fictional project, **acme**, through a coordinator's week. 
 In Claude Code you rarely type these commands yourself. You ask the coordinator ("roadmap status", "plan the queues", "review #120"), and it runs them. They're shown so you know what's happening and can run them yourself. Each is `python3 -I ${CLAUDE_SKILL_DIR}/scripts/<script>`; the guide drops that prefix.
 
 **Roles:**
-- **Coordinator (session 00):** opened at the repo's main checkout. It plans, records decisions with their owners, reviews, merges, releases and closes tickets.
+- **Coordinator (session 00):** opened at the repo's main checkout. It plans, records decisions with their owners, reviews, merges, releases and closes tickets. Its machine is recorded once with `tracker.py coordinator --take`, and the scripts refuse coordinator work anywhere else.
 - **Worker sessions (01, 02, …):** each opened in a git worktree named `acme-NN`. Each claims one ticket at a time and carries it to a reviewable PR.
 
 **Words:** a **lane** is one piece of work: one ticket, one session, start to merge. A **queue** (`queue:01`) is a planned list of tickets, and session 01 works queue 01 first. An **area** (`area:api`) is a part of the repo a ticket touches.
@@ -607,7 +607,7 @@ The five large UI tickets run on Haiku as the 10% exploration sample all passed 
 | Script | Commands |
 |---|---|
 | `roadmap.py` | `init`, `check`, `sync [--apply]`, `status [--json]` |
-| `tracker.py` | `setup`, `milestone`, `epic`, `story`, `task`, `claim`, `next [--milestone]`, `status`, `release`, `mine`, `board`, `relabel [--apply]`, `deployed`, `cleanup` |
+| `tracker.py` | `setup`, `milestone`, `epic`, `story`, `task`, `claim`, `next [--milestone]`, `status`, `release`, `mine`, `board`, `coordinator [--take] [--check]`, `relabel [--apply]`, `deployed`, `cleanup` |
 | `work_queue.py` | `[--queues] [--milestone] [--models] [--json]` |
 | `decision.py` | `init`, `new`, `status`, `list`, `index`, `pending`, `review`, `for-ticket`, `check --pr [--coordinator]` |
 | `adr.py` | legacy `docs/adr/NNNN` folders only |

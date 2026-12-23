@@ -139,7 +139,7 @@ class Coordinator(unittest.TestCase):
             os.environ["LANE_SESSION"] = "03"
             try:
                 adr.main(["--repo", self.repo, "status", "0001", "accepted"])
-            except adr.Fail as e:
+            except tr.Fail as e:
                 raise SystemExit(str(e))
             finally:
                 if env is None:
