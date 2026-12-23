@@ -127,6 +127,9 @@ class FakeGitHub:
         self._labels.add(name)
         self.descriptions[name] = description
 
+    def label_descriptions(self):
+        return {l: self.descriptions.get(l, "") for l in self._labels}
+
     def label_description(self, name):
         return self.descriptions.get(name, "") if name in self._labels else None
 

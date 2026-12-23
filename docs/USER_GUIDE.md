@@ -607,7 +607,7 @@ The five large UI tickets run on Haiku as the 10% exploration sample all passed 
 | Script | Commands |
 |---|---|
 | `roadmap.py` | `init`, `check`, `sync [--apply]`, `status [--json]` |
-| `tracker.py` | `setup`, `milestone`, `epic`, `story`, `task`, `claim`, `next [--milestone]`, `status`, `release`, `mine`, `board`, `coordinator [--take] [--check]`, `relabel [--apply]`, `deployed`, `cleanup` |
+| `tracker.py` | `setup`, `milestone`, `epic`, `story`, `task`, `claim`, `next [--milestone]`, `status`, `release`, `mine`, `board`, `coordinator [--take\|--join\|--leave\|--check]`, `relabel [--apply]`, `deployed`, `cleanup` |
 | `work_queue.py` | `[--queues] [--milestone] [--models] [--json]` |
 | `decision.py` | `init`, `new`, `status`, `list`, `index`, `pending`, `review`, `for-ticket`, `check --pr [--coordinator]` |
 | `adr.py` | legacy `docs/adr/NNNN` folders only |

@@ -129,6 +129,10 @@ class GitHub:
     def create_label(self, name, color, description=""):
         self.api("POST", self._r("/labels"), {"name": name, "color": color, "description": description})
 
+    def label_descriptions(self):
+        return {l["name"]: l.get("description") or "" for l in self.api("GET", self._r("/labels?per_page=100"),
+                                                                       paginate=True)}
+
     def label_description(self, name):
         """The label's description ("" if it has none), or None when there's no such label."""
         try:

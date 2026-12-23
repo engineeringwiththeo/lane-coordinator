@@ -1,5 +1,5 @@
 """Tracker tests against an in-memory GitHub. Run: python3 -I -m unittest discover -s tests"""
-import contextlib, io, os, subprocess, sys, tempfile, unittest
+import contextlib, io, json, os, subprocess, sys, tempfile, unittest
 from datetime import datetime, timezone
 from unittest import mock
 
@@ -375,6 +375,41 @@ class CoordinatorMachine(unittest.TestCase):
         self.run_on("bbb", "coordinator", "--take", "--force")
         self.run_on("bbb", "coordinator", "--check")
         self.refused("aaa", r"\(bbb\)", "coordinator", "--check")
+
+    def roles(self, machine):
+        r = json.loads(self.run_on(machine, "coordinator"))
+        return r["coordinator_machine"], [(s["session"], s["machine"]) for s in r["sub_coordinators"]], r["this_role"]
+
+    def test_join_and_leave(self):
+        self.run_on("aaa", "coordinator", "--take")
+        self.refused("bbb", "its own session number", "coordinator", "--join")
+        os.environ["LANE_SESSION"] = "20"
+        self.refused("aaa", "coordinator's machine", "coordinator", "--join")
+        self.run_on("bbb", "coordinator", "--join")
+        self.assertEqual(self.roles("bbb"), ("aaa", [("20", "bbb")], "sub-coordinator"))
+        self.refused("ccc", "already leads machine bbb", "coordinator", "--join")
+        self.refused("bbb", "only the coordinator", "coordinator", "--check")
+        os.environ["LANE_SESSION"] = "21"
+        self.refused("bbb", "session 20 leads", "coordinator", "--leave")  # a worker can't end the machine's role
+        self.run_on("bbb", "coordinator", "--join")                        # a new lead session replaces the old one
+        self.assertEqual(self.roles("bbb")[1], [("21", "bbb")])
+        self.run_on("bbb", "coordinator", "--leave")
+        self.assertEqual(self.roles("bbb"), ("aaa", [], None))
+        self.refused("bbb", "no role", "coordinator", "--leave")
+
+    def test_swap_the_two_roles(self):
+        self.run_on("aaa", "coordinator", "--take")
+        os.environ["LANE_SESSION"] = "20"
+        self.run_on("bbb", "coordinator", "--join")
+        self.refused("aaa", "you are 20", "coordinator", "--leave")
+        os.environ.pop("LANE_SESSION")
+        self.run_on("aaa", "coordinator", "--leave")  # step down: nobody can merge until someone takes it
+        self.refused("aaa", "no machine is recorded", "coordinator", "--check")
+        self.run_on("bbb", "coordinator", "--take")   # promoted, without --force, and no longer a sub-coordinator
+        self.assertEqual(self.roles("bbb"), ("bbb", [], "coordinator"))
+        os.environ["LANE_SESSION"] = "01"
+        self.run_on("aaa", "coordinator", "--join")   # demoted
+        self.assertEqual(self.roles("aaa"), ("bbb", [("01", "aaa")], "sub-coordinator"))
 
     def test_machine_id_is_stable_and_short(self):
         self.assertRegex(common.machine_id(), r"^[0-9a-f]{10}$")

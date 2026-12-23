@@ -28,7 +28,11 @@ Find STATE with `python3 -I ${CLAUDE_SKILL_DIR}/scripts/state_dir.py`. If it pri
 **Coordinators.** Exactly one session is the coordinator (00): it approves decisions, merges, releases and closes. A second machine can join with a **sub-coordinator**, a Claude session that starts and briefs lanes there and reports their PRs as ready. It never merges.
 - **Give each machine its own block of session numbers** (for example 01–19 and 20–39), so two sessions never share a claim tag.
 - **Record the coordinator's machine once:** `TR coordinator --take`, run there. The scripts then refuse coordinator work (merged, staging, deployed, done, cancelled, decisions, releases, `RM sync --apply`, `TR relabel --apply`) on every other machine, and `--force` doesn't get around it. Until a machine is recorded, they refuse it everywhere.
-- **Never run `--take` in a sub-coordinator or worker session.** Moving the coordinator to another machine (`--take --force`) is the owner's decision.
+- **Changing roles is the owner's decision.** `TR coordinator` lists each machine's role. Never run `--take` or `--leave` on your own initiative.
+  - **Join** as a sub-coordinator: `TR coordinator --join`, with `LANE_SESSION` set.
+  - **Upgrade** a sub-coordinator: `--leave` on the coordinator's machine, then `--take` on the other, in a session numbered 00. If the old machine is lost or asleep, `--take --force`.
+  - **Downgrade** the coordinator: `--leave`, then `--join` with its new number.
+  - **Leave:** finish or release the machine's lanes, then `--leave`.
 - **Set `LANE_SESSION` to a number from that block in the sub-coordinator's session.** Without it, a session in a folder that isn't named `<project>-NN` counts as 00, and claiming or moving tickets is refused.
 - **`gh pr merge` isn't one of these scripts,** so nothing here blocks it. Always run `TR coordinator --check` first, and stop if it fails.
 - **Hand out its tickets by number** (`TR claim N`).

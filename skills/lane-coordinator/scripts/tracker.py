@@ -16,8 +16,10 @@ Usage: python3 -I tracker.py [--repo PATH] [--session NN] <command> ...
   release N [--note TEXT]                           give a claim back (status → todo)
   mine                                              this session's claimed tickets
   board [--milestone M] [--epic SLUG] [--json OUT]  status counts per milestone and epic, claims, stale and odd tickets
-  coordinator [--take [--force]] [--check]          which machine is the coordinator's; --take records this one,
-                                                    --check fails unless this session may merge
+  coordinator [--take [--force] | --join | --leave | --check]
+                                                    each machine's role. --take: this one becomes the coordinator's;
+                                                    --join: it becomes a sub-coordinator's; --leave: it gives up its
+                                                    role; --check: fails unless this session may merge
   relabel [--apply]                                 rename lane:NN labels to queue:NN; a dry run unless --apply
   deployed (--from-pr N | --issues 1,2)             move merged tickets to deployed (e.g. after a promotion PR)
 
@@ -118,6 +120,7 @@ def holders(t, issue):
 # ─── the coordinator's machine ───────────────────────────────────────────────────────────────────
 
 MACHINE = re.compile(r"^Coordinator machine: (\w+)$")
+SUB_MACHINE = re.compile(r"^Sub-coordinator machine: (\w+)$")
 
 
 def coordinator_machine(gh, t):
@@ -125,6 +128,56 @@ def coordinator_machine(gh, t):
     coordinator's session label, so every machine reads the same answer."""
     m = MACHINE.match(gh.label_description(session_label(t, t["coordinator_session"])) or "")
     return m.group(1) if m else None
+
+
+def sub_coordinators(gh, t):
+    """[{session, machine}] for every machine that joined, read from the session labels' descriptions."""
+    rx = session_re(t)
+    return sorted(({"session": rx.match(l).group(1), "machine": m.group(1)} for l, d in gh.label_descriptions().items()
+                   if rx.match(l) and (m := SUB_MACHINE.match(d))), key=lambda s: s["session"])
+
+
+def roles(gh, t):
+    here, held, subs = machine_id(), coordinator_machine(gh, t), sub_coordinators(gh, t)
+    mine = "coordinator" if held == here else "sub-coordinator" if here in [s["machine"] for s in subs] else None
+    return {"coordinator_machine": held, "sub_coordinators": subs, "this_machine": here, "this_role": mine}
+
+
+def _forget_sub(gh, t, machine):
+    for s in sub_coordinators(gh, t):
+        if s["machine"] == machine:
+            gh.describe_label(session_label(t, s["session"]), "")
+
+
+def join(gh, t, session):
+    """Make this machine a sub-coordinator's, under the session number that leads it."""
+    n, here = str(session).zfill(2), machine_id()
+    if n == t["coordinator_session"]:
+        raise Fail("a sub-coordinator needs its own session number: set LANE_SESSION to one from this machine's block")
+    if coordinator_machine(gh, t) == here:
+        raise Fail("this is the coordinator's machine; run coordinator --leave in session "
+                   f"{t['coordinator_session']} first, or take the role on another machine")
+    other = next((s["machine"] for s in sub_coordinators(gh, t) if s["session"] == n and s["machine"] != here), None)
+    if other:
+        raise Fail(f"session {n} already leads machine {other}; use a number from this machine's own block")
+    _forget_sub(gh, t, here)
+    ensure_labels(gh, [session_label(t, n)])
+    gh.describe_label(session_label(t, n), f"Sub-coordinator machine: {here}")
+
+
+def leave(gh, t, session):
+    """Give up this machine's role. Without a coordinator, coordinator work is refused until a machine takes it."""
+    here, n = machine_id(), str(session).zfill(2)
+    if coordinator_machine(gh, t) == here:
+        require_coordinator(gh, t, n, "gives up the coordinator role")
+        gh.describe_label(session_label(t, t["coordinator_session"]), "")
+        return
+    mine = [s["session"] for s in sub_coordinators(gh, t) if s["machine"] == here]
+    if not mine:
+        raise Fail("this machine has no role to give up")
+    if n not in mine:
+        raise Fail(f"session {mine[0]} leads this machine; you are {n}")
+    _forget_sub(gh, t, here)
 
 
 def take_coordinator(gh, t, force=False):
@@ -135,6 +188,7 @@ def take_coordinator(gh, t, force=False):
     if held != here:
         ensure_labels(gh, [label])
         gh.describe_label(label, f"Coordinator machine: {here}")
+    _forget_sub(gh, t, here)  # a promoted sub-coordinator isn't both
     return {"coordinator_machine": here, "was": held}
 
 
@@ -543,8 +597,10 @@ def main(argv=None):
     s = sub.add_parser("release"); s.add_argument("issue", type=int); s.add_argument("--note")
     sub.add_parser("mine")
     s = sub.add_parser("board"); s.add_argument("--milestone"); s.add_argument("--epic"); s.add_argument("--json")
-    s = sub.add_parser("coordinator"); s.add_argument("--take", action="store_true")
-    s.add_argument("--force", action="store_true"); s.add_argument("--check", action="store_true")
+    s = sub.add_parser("coordinator"); s.add_argument("--force", action="store_true")
+    g = s.add_mutually_exclusive_group()
+    for flag in ("--take", "--join", "--leave", "--check"):
+        g.add_argument(flag, action="store_true")
     s = sub.add_parser("relabel"); s.add_argument("--apply", action="store_true")
     s = sub.add_parser("deployed"); s.add_argument("--from-pr", type=int); s.add_argument("--issues")
     s = sub.add_parser("cleanup"); s.add_argument("--worktree"); s.add_argument("--remove", action="store_true")
@@ -573,12 +629,15 @@ def main(argv=None):
         if a.take:
             if session != t["coordinator_session"]:
                 raise Fail(f"this is session {session}, not the coordinator")
-            out(take_coordinator(gh, t, a.force))
+            out({**take_coordinator(gh, t, a.force), **roles(gh, t)})
+        elif a.join or a.leave:
+            (join if a.join else leave)(gh, t, session)
+            out(roles(gh, t))
         elif a.check:
             require_coordinator(gh, t, session, "merges")
             out({"ok": True, "session": session})
         else:
-            out({"coordinator_machine": coordinator_machine(gh, t), "this_machine": machine_id(), "session": session})
+            out({**roles(gh, t), "session": session})
     elif a.cmd == "setup":
         want = [t["status_prefix"] + s for s in STATUSES] + list(TYPES) + \
                [session_label(t, n) for n in range(0, (a.sessions or t["sessions"]) + 1)]
